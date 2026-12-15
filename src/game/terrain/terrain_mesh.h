@@ -44,6 +44,8 @@ struct SceneUniforms {
   float cam_world_x, cam_world_y, cam_world_z, _pad_cam;
 
   float view_dir_x, view_dir_y, view_dir_z, _pad_vd;
+
+  float actor_shadow_x, actor_shadow_y, actor_shadow_z, actor_shadow_radius;
 };
 
 struct GpuPointLight {

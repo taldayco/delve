@@ -110,10 +110,23 @@ struct RigState {
 
     float chest_facing      = 0.0f;
     float chest_facing_rate = 0.0f;
+
+    float ground_rate = 0.0f;
+
+    float foot_ik[2]      = {0.0f, 0.0f};
+    float foot_ik_rate[2] = {0.0f, 0.0f};
+    float pelvis_ik       = 0.0f;
+    float pelvis_ik_rate  = 0.0f;
 };
 
 struct AnimationConfig {
-    static constexpr float ISO_CHAR_HEIGHT_SCALE = 0.816f * 0.92f;
+    static constexpr float ISO_CHAR_HEIGHT_SCALE = 2.4494897f / 12.5f;
+
+    static constexpr float CHARACTER_SCALE = 2.2f;
+
+    static constexpr float WALK_CLIP_SPEED = 1.46f;
+
+    static constexpr float FOOTPRINT_RADIUS = 0.11f;
 
     static constexpr float DIRECTIONAL_SPEED_SCALE = 0.41f;
 
@@ -157,21 +170,23 @@ struct BoneMap {
 
         for (int i = 0; i < (int)skel.bones.size(); ++i) {
             std::string name = lower(skel.bones[i].name);
+            size_t colon = name.rfind(':');
+            if (colon != std::string::npos) name = name.substr(colon + 1);
 
             if (has(name, "hips") || has(name, "pelvis")) {
                 m.hips = i;
             } else if ((has(name, "shoulder") || has(name, "clavicle"))) {
                 if (is_left(name))  m.l_shoulder = i;
                 else if (is_right(name)) m.r_shoulder = i;
-            } else if (has(name, "spine")) {
-                if (has(name, "1") || has(name, "spine1")) m.spine1 = i;
-                else if (m.spine < 0) m.spine = i;
-                else m.spine1 = i;
             } else if (has(name, "chest") || has(name, "spine2")) {
                 m.chest = i;
+            } else if (has(name, "spine")) {
+                if (has(name, "spine1")) m.spine1 = i;
+                else if (m.spine < 0) m.spine = i;
+                else m.spine1 = i;
             } else if (has(name, "neck")) {
                 m.neck = i;
-            } else if (has(name, "head")) {
+            } else if (has(name, "head") && !has(name, "end") && !has(name, "top")) {
                 m.head = i;
             } else if (has(name, "upleg") || has(name, "thigh") || has(name, "upperleg") || has(name, "upper_leg")) {
                 if (is_left(name))  m.l_upper_leg = i;
@@ -192,6 +207,9 @@ struct BoneMap {
             } else if (has(name, "forearm") || has(name, "lowerarm") || has(name, "lower_arm")) {
                 if (is_left(name))  m.l_lower_arm = i;
                 else if (is_right(name)) m.r_lower_arm = i;
+            } else if (has(name, "arm")) {
+                if (is_left(name))  m.l_upper_arm = i;
+                else if (is_right(name)) m.r_upper_arm = i;
             } else if (has(name, "hand") && !has(name, "thumb") && !has(name, "index") && !has(name, "middle") && !has(name, "ring") && !has(name, "pinky")) {
                 if (is_left(name))  m.l_hand = i;
                 else if (is_right(name)) m.r_hand = i;

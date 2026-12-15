@@ -13,6 +13,20 @@ void CameraSystem::update(CameraState &cam, float dt) {
     float t = 1.0f - std::exp(-cam.follow_speed * dt);
     cam.world_x = lerp(cam.world_x, cam.follow_x, t);
     cam.world_y = lerp(cam.world_y, cam.follow_y, t);
+
+    if (cam.follow_z_snap || cam.follow_z_time <= 1e-4f || !std::isfinite(cam.follow_z)) {
+      cam.follow_z = cam.follow_z_target;
+      cam.follow_z_rate = 0.0f;
+      cam.follow_z_snap = false;
+    } else if (dt > 0.0f) {
+      float omega = 2.0f / cam.follow_z_time;
+      float x = omega * dt;
+      float decay = 1.0f / (1.0f + x + 0.48f * x * x + 0.235f * x * x * x);
+      float delta = cam.follow_z - cam.follow_z_target;
+      float temp = (cam.follow_z_rate + omega * delta) * dt;
+      cam.follow_z_rate = (cam.follow_z_rate - omega * temp) * decay;
+      cam.follow_z = cam.follow_z_target + (delta + temp) * decay;
+    }
   }
 
   float zoom_t = 1.0f - std::exp(-cam.zoom_speed * dt);

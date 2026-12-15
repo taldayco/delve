@@ -59,3 +59,51 @@ glm::vec3 gait_foot_arc(const glm::vec3 &from, const glm::vec3 &to,
           + sinf(p * glm::pi<float>()) * step_height;
     return out;
 }
+
+static glm::quat rotation_between(const glm::vec3 &from, const glm::vec3 &to) {
+    float lf = glm::length(from), lt = glm::length(to);
+    if (lf < 1e-8f || lt < 1e-8f) return glm::quat(1.f, 0.f, 0.f, 0.f);
+    glm::vec3 a = from / lf, b = to / lt;
+    float c = glm::clamp(glm::dot(a, b), -1.0f, 1.0f);
+    glm::vec3 axis = glm::cross(a, b);
+    float al = glm::length(axis);
+    if (al < 1e-7f) return glm::quat(1.f, 0.f, 0.f, 0.f);
+    return glm::angleAxis(acosf(c), axis / al);
+}
+
+TwoBoneIK solve_two_bone_ik(const glm::vec3 &root, const glm::vec3 &mid,
+                            const glm::vec3 &end, const glm::vec3 &target,
+                            const glm::vec3 &bend_hint) {
+    TwoBoneIK out;
+    out.mid = mid;
+    out.end = end;
+
+    float l1 = glm::length(mid - root);
+    float l2 = glm::length(end - mid);
+    if (l1 < 1e-6f || l2 < 1e-6f) return out;
+
+    float reach = glm::length(target - root);
+    float d = glm::clamp(reach, fabsf(l1 - l2) + 1e-4f * (l1 + l2), (l1 + l2) * 0.9995f);
+
+    glm::vec3 to_root = (root - mid) / l1;
+    glm::vec3 to_end  = (end - mid) / l2;
+    glm::vec3 axis = glm::cross(to_end, to_root);
+    float axis_len = glm::length(axis);
+    if (axis_len < 1e-4f) {
+        axis = glm::cross(to_end, bend_hint);
+        axis_len = glm::length(axis);
+        if (axis_len < 1e-6f) return out;
+    }
+    axis /= axis_len;
+
+    float current = acosf(glm::clamp(glm::dot(to_root, to_end), -1.0f, 1.0f));
+    float wanted  = acosf(glm::clamp((l1 * l1 + l2 * l2 - d * d) / (2.0f * l1 * l2), -1.0f, 1.0f));
+    out.lower_delta = glm::angleAxis(current - wanted, axis);
+
+    glm::vec3 bent_end = mid + out.lower_delta * (end - mid);
+    out.upper_delta = rotation_between(bent_end - root, target - root);
+
+    out.mid = root + out.upper_delta * (mid - root);
+    out.end = root + out.upper_delta * (bent_end - root);
+    return out;
+}

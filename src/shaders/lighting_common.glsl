@@ -120,6 +120,15 @@ vec3 apply_sky_ambient(vec3 lit, vec3 albedo, vec3 normal, float sky_vis) {
                  * (0.5 + 0.5 * normal.z);
 }
 
+float actor_shadow_factor(vec3 world_pos) {
+    float radius = actor_shadow.w;
+    if (radius <= 0.0) return 1.0;
+    float d    = length(world_pos.xy - actor_shadow.xy) / radius;
+    float dz   = abs(world_pos.z - actor_shadow.z);
+    float blob = (1.0 - smoothstep(0.25, 1.0, d)) * (1.0 - smoothstep(0.02, 0.06, dz));
+    return 1.0 - 0.6 * blob;
+}
+
 vec3 clustered_point_lighting(vec3 frag_pos, vec3 normal, vec3 base_color) {
     vec3 result = vec3(0.0);
     FOREACH_CLUSTER_LIGHT({

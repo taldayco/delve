@@ -13,6 +13,19 @@ void additive_rotation(BoneLocalTransform &base, const glm::quat &delta, float w
 
 void additive_translation(BoneLocalTransform &base, const glm::vec3 &offset, float weight);
 
+struct TwoBoneIK {
+    glm::quat upper_delta = glm::quat(1.f, 0.f, 0.f, 0.f);
+    glm::quat lower_delta = glm::quat(1.f, 0.f, 0.f, 0.f);
+    glm::vec3 mid = glm::vec3(0.f);
+    glm::vec3 end = glm::vec3(0.f);
+};
+
+// World-space rotation deltas that move the end of a two-bone chain to target.
+// lower_delta is applied about the mid joint first, then upper_delta about the root.
+TwoBoneIK solve_two_bone_ik(const glm::vec3 &root, const glm::vec3 &mid,
+                            const glm::vec3 &end, const glm::vec3 &target,
+                            const glm::vec3 &bend_hint);
+
 struct StepTiming {
     float adaptive_duration;
     float speed_factor;

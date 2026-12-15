@@ -115,9 +115,17 @@ static void actor_grounding(flecs::world &ecs) {
     const auto *map_data = ecs.get<MapData>();
     if (!map_data || map_data->basalt_height.empty()) return;
 
-    ecs.each([&](ActorTag, Transform &t, const ActorConfig &,
-                 const LegState *) {
-        t.z = sample_world_height(*map_data, t.x, t.y);
+    const float dt = ecs.delta_time();
+    const float radius = AnimationConfig::FOOTPRINT_RADIUS * AnimationConfig::CHARACTER_SCALE;
+
+    ecs.each([&](ActorTag, Transform &t, const ActorConfig &, RigState *rig) {
+        float target = footprint_height(*map_data, t.x, t.y, radius);
+        if (!rig || dt <= 0.0f || fabsf(target - t.z) > 2.5f) {
+            t.z = target;
+            if (rig) rig->ground_rate = 0.0f;
+            return;
+        }
+        t.z = smooth_damp(t.z, target, &rig->ground_rate, target > t.z ? 0.04f : 0.08f, dt);
     });
 }
 
@@ -155,7 +163,8 @@ static void gait_sync(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
 
     float speed = sqrtf(vel->x * vel->x + vel->y * vel->y);
 
-    float ref_speed = gait->move_speed;
+    float ref_speed = AnimationConfig::WALK_CLIP_SPEED * AnimationConfig::CHARACTER_SCALE *
+                      skinned_renderer.debug_uniform_scale * skinned_renderer.root_motion_scale();
     if (speed > 0.1f && ref_speed > 0.01f) {
         float clip_speed = speed / ref_speed;
         clip_speed = std::clamp(clip_speed, 0.5f, 2.0f);
@@ -252,7 +261,7 @@ static void gait_sync(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
                     tgt_y -= step_rght_y * (tgt_lat - hip_sign[leg] * 0.05f);
                 }
 
-                float tgt_z = sphere_trace_height(*map_data, tgt_x, tgt_y, cfg->leg_radius);
+                float tgt_z = footprint_height(*map_data, tgt_x, tgt_y, cfg->leg_radius);
                 legs->target[leg]    = {tgt_x, tgt_y, tgt_z};
             }
         }
@@ -275,7 +284,7 @@ static void gait_sync(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
 
     for (int leg = 0; leg < 2; ++leg) {
         if (!legs->stepping[leg]) {
-            float ground_z = sphere_trace_height(*map_data,
+            float ground_z = footprint_height(*map_data,
                                 legs->foot[leg].x, legs->foot[leg].y, cfg->leg_radius);
             legs->foot[leg].z = ground_z;
         }
@@ -297,7 +306,7 @@ static void gait_sync(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
             float tgt_x = c_hip_x + step_dx * target_off;
             float tgt_y = c_hip_y + step_dy * target_off;
             legs->target[leg] = {tgt_x, tgt_y,
-                sphere_trace_height(*map_data, tgt_x, tgt_y, cfg->leg_radius)};
+                footprint_height(*map_data, tgt_x, tgt_y, cfg->leg_radius)};
         }
     }
 
@@ -324,7 +333,7 @@ static void gait_sync(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
                     float tgt_x = hip_x + step_dx * target_off;
                     float tgt_y = hip_y + step_dy * target_off;
                     legs->target[leg] = {tgt_x, tgt_y,
-                        sphere_trace_height(*map_data, tgt_x, tgt_y, cfg->leg_radius)};
+                        footprint_height(*map_data, tgt_x, tgt_y, cfg->leg_radius)};
                 } else {
                     float s = max_horiz / hd;
                     legs->foot[leg].x = hip_x + dx * s;
@@ -342,7 +351,7 @@ static void gait_sync(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
                                     + step_travel * 0.75f) * speed_factor;
                 legs->target[leg].x = hip_x + step_dx * target_off;
                 legs->target[leg].y = hip_y + step_dy * target_off;
-                legs->target[leg].z = sphere_trace_height(*map_data,
+                legs->target[leg].z = footprint_height(*map_data,
                                         legs->target[leg].x,
                                         legs->target[leg].y, cfg->leg_radius);
             }
@@ -557,7 +566,7 @@ static void look_at(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
     if (!look->active && anim->look_yaw == 0.0f && anim->look_pitch == 0.0f)
         return;
 
-    glm::vec3 head_pos(t->x, t->y, t->z + 1.5f);
+    glm::vec3 head_pos(t->x, t->y, t->z);
     glm::vec3 to_target = look->position - head_pos;
     float horiz_dist = sqrtf(to_target.x * to_target.x + to_target.y * to_target.y);
 
@@ -599,21 +608,124 @@ static void look_at(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
     }
 }
 
-static void bone_palette(SkinnedRenderer &skinned_renderer, flecs::entity player) {
+static glm::quat world_rotation(const glm::mat4 &m) {
+    glm::mat3 r(glm::normalize(glm::vec3(m[0])), glm::normalize(glm::vec3(m[1])),
+                glm::normalize(glm::vec3(m[2])));
+    return glm::normalize(glm::quat_cast(r));
+}
+
+// Works in "visual" space: unsquashed, z measured from the player's ground height.
+static void apply_foot_ik(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
+                          const Transform &t, RigState &rig,
+                          std::vector<BoneLocalTransform> &locals,
+                          const glm::mat4 &visual_root, float s) {
+    const auto *map = ecs.get<MapData>();
+    const auto &skel = skinned_renderer.get_skeleton();
+    const BoneMap &bm = skinned_renderer.get_bone_map();
+    const int n = (int)std::min(locals.size(), skel.bones.size());
+    const int upper[2] = {bm.l_upper_leg, bm.r_upper_leg};
+    const int lower[2] = {bm.l_lower_leg, bm.r_lower_leg};
+    const int foot[2]  = {bm.l_foot, bm.r_foot};
+    const int toe[2]   = {bm.l_toe, bm.r_toe};
+    const int root_bone = skel.root_bone_index;
+
+    auto reset = [&]() {
+        rig.foot_ik[0] = rig.foot_ik[1] = rig.pelvis_ik = 0.0f;
+        rig.foot_ik_rate[0] = rig.foot_ik_rate[1] = rig.pelvis_ik_rate = 0.0f;
+    };
+    if (!map || map->column_lookup.empty() || root_bone < 0 || root_bone >= n) { reset(); return; }
+    for (int i = 0; i < 2; ++i)
+        if (upper[i] < 0 || lower[i] < 0 || foot[i] < 0 ||
+            upper[i] >= n || lower[i] >= n || foot[i] >= n) { reset(); return; }
+
+    const float dt = ecs.delta_time();
+    const float squash = AnimationConfig::ISO_CHAR_HEIGHT_SCALE;
+    const float max_up = 0.42f * s, max_down = 0.30f * s;
+
+    BonePalette pal = compute_bone_palette(skel, locals, visual_root);
+    auto global = [&](int b) { return pal.bones[b] * glm::inverse(skel.bones[b].inverse_bind_matrix); };
+
+    float wanted[2] = {0.0f, 0.0f};
+    float planted[2] = {0.0f, 0.0f};
+    for (int i = 0; i < 2; ++i) {
+        glm::vec3 ankle(global(foot[i])[3]);
+        float rest_h = glm::inverse(skel.bones[foot[i]].inverse_bind_matrix)[3].y * s;
+        float h = ground_height(*map, ankle.x, ankle.y);
+        if (toe[i] >= 0 && toe[i] < n) {
+            glm::vec3 tp(global(toe[i])[3]);
+            h = std::max(h, ground_height(*map, tp.x, tp.y));
+            glm::vec3 tip = tp + (tp - ankle) * 0.6f;
+            h = std::max(h, ground_height(*map, tip.x, tip.y));
+        }
+        float g = (h - t.z) / squash;
+        planted[i] = 1.0f - glm::smoothstep(0.03f * s, 0.14f * s, ankle.z - rest_h);
+        wanted[i] = g > 0.0f ? std::min(g, max_up) : std::max(g, -max_down) * planted[i];
+        if (g > max_up * 2.5f) wanted[i] = 0.0f; // a wall, not a step
+    }
+
+    float pelvis_target = std::min(0.0f, std::min(wanted[0], wanted[1]));
+    if (dt > 0.0f) {
+        for (int i = 0; i < 2; ++i)
+            rig.foot_ik[i] = smooth_damp(rig.foot_ik[i], wanted[i], &rig.foot_ik_rate[i],
+                                         wanted[i] > rig.foot_ik[i] ? 0.05f : 0.09f, dt);
+        rig.pelvis_ik = smooth_damp(rig.pelvis_ik, pelvis_target, &rig.pelvis_ik_rate, 0.12f, dt);
+    }
+    for (int i = 0; i < 2; ++i)
+        if (!std::isfinite(rig.foot_ik[i])) { reset(); return; }
+    if (!std::isfinite(rig.pelvis_ik)) { reset(); return; }
+
+    const float pelvis = glm::clamp(rig.pelvis_ik, -max_down, 0.0f);
+    if (fabsf(pelvis) > 1e-5f) {
+        glm::mat3 armature(skel.armature_transform);
+        locals[root_bone].translation += glm::inverse(armature) * glm::vec3(0.0f, pelvis / s, 0.0f);
+    }
+    const glm::vec3 shift(0.0f, 0.0f, pelvis);
+    const glm::vec3 forward = glm::normalize(glm::vec3(visual_root * glm::vec4(0.f, 0.f, 1.f, 0.f)));
+
+    for (int i = 0; i < 2; ++i) {
+        float offset = rig.foot_ik[i] - pelvis;
+        if (fabsf(offset) < 1e-4f * s) continue;
+
+        glm::mat4 gu = global(upper[i]), gl = global(lower[i]), gf = global(foot[i]);
+        glm::vec3 hip = glm::vec3(gu[3]) + shift;
+        glm::vec3 knee = glm::vec3(gl[3]) + shift;
+        glm::vec3 ankle = glm::vec3(gf[3]) + shift;
+        glm::vec3 target = ankle + glm::vec3(0.0f, 0.0f, offset);
+
+        glm::vec3 side = glm::cross(forward, glm::vec3(0.f, 0.f, 1.f));
+        TwoBoneIK ik = solve_two_bone_ik(hip, knee, ankle, target, side);
+
+        glm::quat qu = world_rotation(gu), ql = world_rotation(gl), qf = world_rotation(gf);
+        locals[upper[i]].rotation = glm::normalize(locals[upper[i]].rotation * glm::inverse(qu) * ik.upper_delta * qu);
+        locals[lower[i]].rotation = glm::normalize(locals[lower[i]].rotation * glm::inverse(ql) * ik.lower_delta * ql);
+        glm::quat new_lower = ik.upper_delta * ik.lower_delta * ql;
+        locals[foot[i]].rotation = glm::normalize(glm::inverse(new_lower) * qf);
+    }
+}
+
+static void bone_palette(flecs::world &ecs, SkinnedRenderer &skinned_renderer, flecs::entity player) {
     if (!player.is_alive()) return;
 
     auto *pose = player.get<SkinnedPose>();
     auto *t    = player.get<Transform>();
-    auto *anim = player.get<RigState>();
+    auto *anim = player.get_mut<RigState>();
     if (!pose || !t || !anim || pose->local_transforms.empty()) return;
 
     auto locals = pose->local_transforms;
     const auto &skel = skinned_renderer.get_skeleton();
-    if (!locals.empty() && !skel.bones.empty()) {
-        locals[0].translation = glm::vec3(skel.bones[0].local_rest_transform[3]);
+    const auto &base = skinned_renderer.get_base_skeleton();
+    const int root_bone = skel.root_bone_index;
+    if (root_bone >= 0 && root_bone < (int)locals.size() &&
+        root_bone < (int)skel.bones.size() && root_bone < (int)base.bones.size()) {
+        glm::vec3 rest      = glm::vec3(skel.bones[root_bone].local_rest_transform[3]);
+        glm::vec3 base_rest = glm::vec3(base.bones[root_bone].local_rest_transform[3]);
+        glm::mat3 armature(skel.armature_transform);
+        glm::vec3 clip_offset = armature * (locals[root_bone].translation - base_rest);
+        glm::vec3 vertical(0.0f, clip_offset.y * skinned_renderer.root_motion_scale(), 0.0f);
+        locals[root_bone].translation = rest + glm::inverse(armature) * vertical;
     }
 
-    constexpr float kCharacterScale = 0.8f;
+    constexpr float kCharacterScale = AnimationConfig::CHARACTER_SCALE;
     constexpr float kIsoZScale = AnimationConfig::ISO_CHAR_HEIGHT_SCALE;
     constexpr float kFacingOffset = glm::half_pi<float>();
     float s = kCharacterScale * skinned_renderer.debug_uniform_scale;
@@ -625,8 +737,20 @@ static void bone_palette(SkinnedRenderer &skinned_renderer, flecs::entity player
                    * glm::rotate(glm::mat4(1.f), glm::radians(90.0f), glm::vec3(1.f, 0.f, 0.f))
                    * glm::scale(glm::mat4(1.f), scale_vec);
 
+    root[3].z += 0.005f * s;
+
+    glm::mat4 visual_root = glm::translate(glm::mat4(1.f), glm::vec3(t->x, t->y, 0.0f))
+                          * glm::rotate(glm::mat4(1.f), anim->visual_facing + kFacingOffset, glm::vec3(0.f, 0.f, 1.f))
+                          * glm::rotate(glm::mat4(1.f), glm::radians(90.0f), glm::vec3(1.f, 0.f, 0.f))
+                          * glm::scale(glm::mat4(1.f), glm::vec3(s));
+
+    apply_foot_ik(ecs, skinned_renderer, *t, *anim, locals, visual_root, s);
+
     BonePalette palette = compute_bone_palette(skel, locals, root);
     skinned_renderer.set_bone_palette(palette);
+    skinned_renderer.ground_position = player_pos;
+
+    skinned_renderer.simulate_cloth(locals, visual_root, s, root[3].z, ecs.delta_time());
 }
 
 void register_hybrid_systems(flecs::world &ecs,
@@ -655,7 +779,7 @@ void register_hybrid_systems(flecs::world &ecs,
     post("LookAtSystem").run([&ecs, &skinned_renderer, player_entity](flecs::iter &) {
         look_at(ecs, skinned_renderer, player_entity);
     });
-    post("BonePaletteSystem").run([&skinned_renderer, player_entity](flecs::iter &) {
-        bone_palette(skinned_renderer, player_entity);
+    post("BonePaletteSystem").run([&ecs, &skinned_renderer, player_entity](flecs::iter &) {
+        bone_palette(ecs, skinned_renderer, player_entity);
     });
 }

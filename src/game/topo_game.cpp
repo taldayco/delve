@@ -47,6 +47,89 @@ static json params_to_json(const ElevationParams &elev,
   };
 }
 
+static json vec3_to_json(const glm::vec3 &v) { return json::array({v.r, v.g, v.b}); }
+
+static void json_to_vec3(const json &j, const char *key, glm::vec3 &v) {
+  auto it = j.find(key);
+  if (it == j.end() || !it->is_array() || it->size() != 3) return;
+  v = glm::vec3((*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>());
+}
+
+static json character_to_json(const CharacterParams &c, int race, bool generated) {
+  return {
+    {"generated", generated},        {"race", race},
+    {"sex", c.sex},                  {"height", c.height},
+    {"weight", c.weight},            {"muscle", c.muscle},
+    {"head_size", c.head_size},      {"neck_length", c.neck_length},
+    {"torso_length", c.torso_length},{"leg_length", c.leg_length},
+    {"arm_length", c.arm_length},    {"shoulder_width", c.shoulder_width},
+    {"hip_width", c.hip_width},      {"limb_thickness", c.limb_thickness},
+    {"hand_size", c.hand_size},      {"foot_size", c.foot_size},
+    {"jaw_width", c.jaw_width},      {"nose_size", c.nose_size},
+    {"ear_size", c.ear_size},        {"ear_point", c.ear_point},
+    {"tusks", c.tusks},              {"beard", c.beard},
+    {"hair_style", c.hair_style},    {"sleeve_length", c.sleeve_length},
+    {"pant_length", c.pant_length},
+    {"tunic_length", c.tunic_length},{"boot_height", c.boot_height},
+    {"glove_length", c.glove_length},{"cloak_length", c.cloak_length},
+    {"armor", c.armor},              {"grime", c.grime},
+    {"wear", c.wear},
+    {"hood", c.hood},
+    {"cloak_color", vec3_to_json(c.cloak_color)},
+    {"metal_color", vec3_to_json(c.metal_color)},
+    {"skin_color", vec3_to_json(c.skin_color)},
+    {"hair_color", vec3_to_json(c.hair_color)},
+    {"top_color", vec3_to_json(c.top_color)},
+    {"bottom_color", vec3_to_json(c.bottom_color)},
+    {"shoe_color", vec3_to_json(c.shoe_color)},
+    {"belt_color", vec3_to_json(c.belt_color)}
+  };
+}
+
+static void json_to_character(const json &j, CharacterParams &c, int &race, bool &generated) {
+  generated = j.value("generated", generated);
+  race      = std::clamp(j.value("race", race), 0, (int)Race::Count - 1);
+  c.sex            = j.value("sex", c.sex);
+  c.height         = j.value("height", c.height);
+  c.weight         = j.value("weight", c.weight);
+  c.muscle         = j.value("muscle", c.muscle);
+  c.head_size      = j.value("head_size", c.head_size);
+  c.neck_length    = j.value("neck_length", c.neck_length);
+  c.torso_length   = j.value("torso_length", c.torso_length);
+  c.leg_length     = j.value("leg_length", c.leg_length);
+  c.arm_length     = j.value("arm_length", c.arm_length);
+  c.shoulder_width = j.value("shoulder_width", c.shoulder_width);
+  c.hip_width      = j.value("hip_width", c.hip_width);
+  c.limb_thickness = j.value("limb_thickness", c.limb_thickness);
+  c.hand_size      = j.value("hand_size", c.hand_size);
+  c.foot_size      = j.value("foot_size", c.foot_size);
+  c.jaw_width      = j.value("jaw_width", c.jaw_width);
+  c.nose_size      = j.value("nose_size", c.nose_size);
+  c.ear_size       = j.value("ear_size", c.ear_size);
+  c.ear_point      = j.value("ear_point", c.ear_point);
+  c.tusks          = j.value("tusks", c.tusks);
+  c.beard          = j.value("beard", c.beard);
+  c.hair_style     = std::clamp(j.value("hair_style", c.hair_style), 0, (int)HairStyle::Count - 1);
+  c.sleeve_length  = j.value("sleeve_length", c.sleeve_length);
+  c.pant_length    = j.value("pant_length", c.pant_length);
+  c.tunic_length   = j.value("tunic_length", c.tunic_length);
+  c.boot_height    = j.value("boot_height", c.boot_height);
+  c.glove_length   = j.value("glove_length", c.glove_length);
+  c.cloak_length   = j.value("cloak_length", c.cloak_length);
+  c.armor          = j.value("armor", c.armor);
+  c.grime          = j.value("grime", c.grime);
+  c.wear           = j.value("wear", c.wear);
+  c.hood           = j.value("hood", c.hood);
+  json_to_vec3(j, "cloak_color", c.cloak_color);
+  json_to_vec3(j, "metal_color", c.metal_color);
+  json_to_vec3(j, "skin_color", c.skin_color);
+  json_to_vec3(j, "hair_color", c.hair_color);
+  json_to_vec3(j, "top_color", c.top_color);
+  json_to_vec3(j, "bottom_color", c.bottom_color);
+  json_to_vec3(j, "shoe_color", c.shoe_color);
+  json_to_vec3(j, "belt_color", c.belt_color);
+}
+
 static void json_to_params(const json &j, ElevationParams &elev,
                             WorleyParams &worley, CompositionParams &comp,
                             TerrainState &ts) {
@@ -135,9 +218,10 @@ void TopoGame::on_init(GpuContext &gpu, flecs::world &ecs) {
           const auto *t = player_entity.get<Transform>();
           if (t) {
             camera_system.follow(camera, t->x, t->y);
-            const auto *cfg = player_entity.get<ActorConfig>();
-            float chest_z = t->z + (cfg ? cfg->leg_len + cfg->shin_len + cfg->torso_len : 1.0f);
-            camera.follow_z = chest_z;
+            camera.follow_z_target = t->z + 0.55f * skinned_renderer.character_height() *
+                                         AnimationConfig::CHARACTER_SCALE *
+                                         AnimationConfig::ISO_CHAR_HEIGHT_SCALE *
+                                         skinned_renderer.debug_uniform_scale;
           }
         }
 
@@ -268,6 +352,7 @@ void TopoGame::on_pre_frame_game(GpuContext &gpu, flecs::world &ecs) {
 
         camera.world_x = camera.follow_x = wx;
         camera.world_y = camera.follow_y = wy;
+        camera.follow_z_snap = true;
         player_spawned = true;
       }
     }
@@ -324,13 +409,29 @@ void TopoGame::on_render_game(GpuContext &gpu, FrameContext &frame, flecs::world
   }
 
   if (skinned_renderer.is_initialized() && !skinned_char_loaded) {
-    skinned_renderer.load_character(std::string(ASSET_DIR) + "/characters/wireframe_character.glb");
+    skinned_renderer.load_character(std::string(ASSET_DIR) + "/characters/character.glb");
     skinned_renderer.load_animation("idle",     std::string(ASSET_DIR) + "/characters/anim_idle.glb");
     skinned_renderer.load_animation("walk",     std::string(ASSET_DIR) + "/characters/anim_walk.glb");
     skinned_renderer.load_animation("run",      std::string(ASSET_DIR) + "/characters/anim_run.glb");
     skinned_renderer.load_animation("turn_180", std::string(ASSET_DIR) + "/characters/anim_turn_180.glb");
     skinned_renderer.set_animation("idle");
     skinned_char_loaded = true;
+    character_dirty = true;
+  }
+
+  if (character_dirty && skinned_renderer.has_character()) {
+    if (character_generated) {
+      CharacterBuild build = build_character(skinned_renderer.get_base_skeleton(), character_params);
+      if (build.ok) {
+        skinned_renderer.set_character(build);
+      } else {
+        SDL_Log("Character build failed; using the authored mesh");
+        skinned_renderer.use_authored_character();
+      }
+    } else {
+      skinned_renderer.use_authored_character();
+    }
+    character_dirty = false;
   }
 
   terrain_renderer.rebuild_dirty_pipelines(gpu.game_window);
@@ -390,6 +491,7 @@ void TopoGame::on_render_game(GpuContext &gpu, FrameContext &frame, flecs::world
       if (should_abort()) { async_terrain.is_generating = false; return; }
 
       md->columns = generate_basalt_columns_v2(*md, Config::HEX_SIZE);
+      build_column_lookup(*md);
       if (should_abort()) { async_terrain.is_generating = false; return; }
 
       auto fill = generate_lava_and_void(*md, comp_snap.void_chance, worley_snap.seed);
@@ -483,6 +585,16 @@ void TopoGame::on_render_game(GpuContext &gpu, FrameContext &frame, flecs::world
     uniforms.star_light_intensity = sky_intensity;
     uniforms.ambient              = sun_ambient;
     uniforms.rc_intensity         = rc_enabled ? rc_intensity : 0.0f;
+
+    if (player_entity.is_alive() && skinned_renderer.has_character()) {
+      if (const auto *pt = player_entity.get<Transform>()) {
+        uniforms.actor_shadow_x      = pt->x;
+        uniforms.actor_shadow_y      = pt->y;
+        uniforms.actor_shadow_z      = pt->z;
+        uniforms.actor_shadow_radius = 0.34f * AnimationConfig::CHARACTER_SCALE *
+                                       skinned_renderer.debug_uniform_scale;
+      }
+    }
   }
 
   rc.resize(frame.swapchain_w, frame.swapchain_h);
@@ -656,7 +768,6 @@ void TopoGame::render_ui(flecs::world &ecs, bool game_window_open) {
   ImGui::Text("Rendering Mode");
   ImGui::Checkbox("Use Instanced Terrain", &terrain_renderer.use_instanced);
   ImGui::Checkbox("Use PBR Shading", &terrain_renderer.use_pbr);
-  ImGui::SliderFloat("Character Scale", &skinned_renderer.debug_uniform_scale, 0.01f, 100.0f);
   ImGui::Separator();
   if (ImGui::Button("Regenerate", {-1, 40})) ts->need_regenerate = true;
   if (ImGui::Button("Reset", {-1, 40})) {
@@ -673,7 +784,9 @@ void TopoGame::render_ui(flecs::world &ecs, bool game_window_open) {
   if (ImGui::Button("Save Config", {half_w, 30})) {
     std::ofstream f("config.json");
     if (f.is_open()) {
-      f << params_to_json(*elev, *worley, *comp, *ts).dump(2);
+      json cfg_json = params_to_json(*elev, *worley, *comp, *ts);
+      cfg_json["character"] = character_to_json(character_params, character_race, character_generated);
+      f << cfg_json.dump(2);
       save_status_timer = 60;
     }
   }
@@ -684,6 +797,9 @@ void TopoGame::render_ui(flecs::world &ecs, bool game_window_open) {
       try {
         json j = json::parse(f);
         json_to_params(j, *elev, *worley, *comp, *ts);
+        json_to_character(j.value("character", json::object()), character_params,
+                          character_race, character_generated);
+        character_dirty = true;
         ts->need_regenerate = true;
         save_status_timer = -60;
       } catch (...) { save_status_timer = -1; }
@@ -691,6 +807,108 @@ void TopoGame::render_ui(flecs::world &ecs, bool game_window_open) {
   }
   if (save_status_timer > 0)       { ImGui::SameLine(); ImGui::Text("Saved!");  save_status_timer--; }
   else if (save_status_timer < -1) { ImGui::SameLine(); ImGui::Text("Loaded!"); save_status_timer++; }
+
+  ImGui::Separator();
+  if (ImGui::CollapsingHeader("Character", ImGuiTreeNodeFlags_DefaultOpen)) {
+    CharacterParams &c = character_params;
+    bool changed = false;
+
+    changed |= ImGui::Checkbox("Generated Body", &character_generated);
+    ImGui::SliderFloat("Character Scale", &skinned_renderer.debug_uniform_scale, 0.25f, 4.0f);
+    ImGui::SliderFloat("Outline Width", &skinned_renderer.outline_width, 0.0f, 0.4f);
+    ImGui::SliderFloat("Rim Light", &skinned_renderer.rim_strength, 0.0f, 3.0f);
+    ImGui::SliderFloat("Faceting", &skinned_renderer.facet, 0.0f, 1.0f);
+    ImGui::SliderFloat("Cloth Weight", &skinned_renderer.cloth_gravity, 0.2f, 2.0f);
+    ImGui::SliderFloat("Cloth Drag", &skinned_renderer.cloth_drag, 0.0f, 0.15f);
+
+    ImGui::BeginDisabled(!character_generated);
+    if (ImGui::BeginCombo("Race", race_name((Race)character_race))) {
+      for (int i = 0; i < (int)Race::Count; ++i) {
+        bool sel = (character_race == i);
+        if (ImGui::Selectable(race_name((Race)i), sel)) {
+          character_race = i;
+          apply_race(c, (Race)i);
+          changed = true;
+        }
+        if (sel) ImGui::SetItemDefaultFocus();
+      }
+      ImGui::EndCombo();
+    }
+
+    float third_w = (ImGui::GetContentRegionAvail().x - 2.0f * ImGui::GetStyle().ItemSpacing.x) / 3.0f;
+    if (ImGui::Button("Male", {third_w, 0}))    { c.sex = -1.0f; changed = true; }
+    ImGui::SameLine();
+    if (ImGui::Button("Neutral", {third_w, 0})) { c.sex = 0.0f;  changed = true; }
+    ImGui::SameLine();
+    if (ImGui::Button("Female", {third_w, 0}))  { c.sex = 1.0f;  changed = true; }
+    changed |= ImGui::SliderFloat("Masc / Fem", &c.sex, -1.0f, 1.0f);
+
+    if (ImGui::TreeNodeEx("Body", ImGuiTreeNodeFlags_DefaultOpen)) {
+      changed |= ImGui::SliderFloat("Height",         &c.height,         0.5f, 1.4f);
+      changed |= ImGui::SliderFloat("Weight",         &c.weight,        -1.0f, 1.0f);
+      changed |= ImGui::SliderFloat("Muscle",         &c.muscle,         0.0f, 1.0f);
+      changed |= ImGui::SliderFloat("Shoulder Width", &c.shoulder_width, 0.7f, 1.5f);
+      changed |= ImGui::SliderFloat("Hip Width",      &c.hip_width,      0.7f, 1.5f);
+      changed |= ImGui::SliderFloat("Torso Length",   &c.torso_length,   0.7f, 1.3f);
+      changed |= ImGui::SliderFloat("Leg Length",     &c.leg_length,     0.5f, 1.3f);
+      changed |= ImGui::SliderFloat("Arm Length",     &c.arm_length,     0.6f, 1.3f);
+      changed |= ImGui::SliderFloat("Limb Thickness", &c.limb_thickness, 0.7f, 1.8f);
+      changed |= ImGui::SliderFloat("Hand Size",      &c.hand_size,      0.8f, 2.0f);
+      changed |= ImGui::SliderFloat("Foot Size",      &c.foot_size,      0.8f, 2.0f);
+      ImGui::TreePop();
+    }
+    if (ImGui::TreeNode("Head")) {
+      changed |= ImGui::SliderFloat("Head Size",   &c.head_size,   0.9f, 2.0f);
+      changed |= ImGui::SliderFloat("Neck Length", &c.neck_length, 0.5f, 1.5f);
+      changed |= ImGui::SliderFloat("Jaw Width",   &c.jaw_width,   0.7f, 1.4f);
+      changed |= ImGui::SliderFloat("Nose Size",   &c.nose_size,   0.5f, 2.0f);
+      changed |= ImGui::SliderFloat("Ear Size",    &c.ear_size,    0.5f, 2.0f);
+      changed |= ImGui::SliderFloat("Ear Point",   &c.ear_point,   0.0f, 1.2f);
+      changed |= ImGui::SliderFloat("Tusks",       &c.tusks,       0.0f, 1.5f);
+      changed |= ImGui::SliderFloat("Beard",       &c.beard,       0.0f, 1.2f);
+      if (ImGui::BeginCombo("Hair", hair_style_name((HairStyle)c.hair_style))) {
+        for (int i = 0; i < (int)HairStyle::Count; ++i) {
+          bool sel = (c.hair_style == i);
+          if (ImGui::Selectable(hair_style_name((HairStyle)i), sel)) {
+            c.hair_style = i;
+            changed = true;
+          }
+          if (sel) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::TreePop();
+    }
+    if (ImGui::TreeNode("Outfit & Colors")) {
+      changed |= ImGui::Checkbox("Hood", &c.hood);
+      changed |= ImGui::SliderFloat("Cloak Length",  &c.cloak_length,  0.0f, 1.1f);
+      changed |= ImGui::SliderFloat("Tunic Length",  &c.tunic_length,  0.0f, 1.1f);
+      changed |= ImGui::SliderFloat("Armor",         &c.armor,         0.0f, 1.2f);
+      changed |= ImGui::SliderFloat("Boot Height",   &c.boot_height,   0.0f, 1.0f);
+      changed |= ImGui::SliderFloat("Glove Length",  &c.glove_length,  0.0f, 1.0f);
+      changed |= ImGui::SliderFloat("Sleeve Length", &c.sleeve_length, 0.0f, 1.0f);
+      changed |= ImGui::SliderFloat("Pant Length",   &c.pant_length,   0.15f, 1.0f);
+      changed |= ImGui::SliderFloat("Grime",         &c.grime,         0.0f, 1.2f);
+      changed |= ImGui::SliderFloat("Wear & Tear",   &c.wear,          0.0f, 1.0f);
+      changed |= ImGui::ColorEdit3("Skin",   &c.skin_color.x);
+      changed |= ImGui::ColorEdit3("Hair##color", &c.hair_color.x);
+      changed |= ImGui::ColorEdit3("Tunic",   &c.top_color.x);
+      changed |= ImGui::ColorEdit3("Legs",    &c.bottom_color.x);
+      changed |= ImGui::ColorEdit3("Leather", &c.shoe_color.x);
+      changed |= ImGui::ColorEdit3("Belt",    &c.belt_color.x);
+      changed |= ImGui::ColorEdit3("Cloak",   &c.cloak_color.x);
+      changed |= ImGui::ColorEdit3("Metal",   &c.metal_color.x);
+      ImGui::TreePop();
+    }
+    if (ImGui::Button("Reset Character", {-1, 0})) {
+      c = CharacterParams{};
+      character_race = 0;
+      changed = true;
+    }
+    ImGui::EndDisabled();
+
+    character_dirty |= changed;
+  }
 
   ImGui::Separator();
   if (ImGui::CollapsingHeader("Lighting")) {

@@ -11,6 +11,10 @@ struct CameraState {
   float follow_x = 0.0f;
   float follow_y = 0.0f;
   float follow_z = 0.0f;
+  float follow_z_target = 0.0f;
+  float follow_z_rate = 0.0f;
+  float follow_z_time = 0.45f;
+  bool  follow_z_snap = true;
   bool following = false;
 
   float shake_intensity = 0.0f;

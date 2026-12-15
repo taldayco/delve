@@ -25,6 +25,8 @@ struct MapData {
   std::vector<float> basalt_height;
 
   std::vector<HexColumn> columns;
+  std::vector<int32_t> column_lookup;
+  int lookup_q0 = 0, lookup_r0 = 0, lookup_qn = 0, lookup_rn = 0;
   std::vector<int16_t> terrain_map;
   std::vector<LavaBody> lava_bodies;
   std::vector<LavaBody> void_bodies;
@@ -45,6 +47,8 @@ struct MapData {
     basalt_height.resize(n);
     terrain_map.assign(n, 0);
     columns.clear();
+    column_lookup.clear();
+    lookup_qn = lookup_rn = 0;
     lava_bodies.clear();
     void_bodies.clear();
     contour_lines.clear();

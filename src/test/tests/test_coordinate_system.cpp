@@ -231,3 +231,40 @@ DELVE_TEST(spawn_height_sample_roundtrip) {
     EXPECT_NEAR(sampled_h, direct_h, 0.5f);
     return true;
 }
+
+DELVE_TEST(ground_height_matches_the_column_under_the_point) {
+    static constexpr int W = 256, H = 256;
+    MapData md;
+    md.allocate(W, H);
+    ElevationParams elev; elev.seed = 42;
+    RiverParams river;    river.seed = 43;
+    WorleyParams worley;  worley.seed = 44;
+    CompositionParams comp;
+    compose_layers(md, elev, river, worley, comp, nullptr);
+    md.columns = generate_basalt_columns_v2(md, Config::HEX_SIZE);
+    if (md.columns.empty()) return true;
+
+    EXPECT_TRUE(column_at(md, 1.0f, 1.0f) == nullptr || !md.column_lookup.empty());
+    build_column_lookup(md);
+
+    const float inner = 0.8f;
+    for (size_t i = 0; i < md.columns.size(); i += 7) {
+        const HexColumn &col = md.columns[i];
+        float px, py;
+        hex_to_pixel(col.q, col.r, Config::HEX_SIZE, px, py);
+        float wx = px / Config::HEX_SIZE, wy = py / Config::HEX_SIZE;
+        for (int k = 0; k < 6; ++k) {
+            float a = (float)k * 1.0471976f + 0.5235988f;
+            float sx = wx + inner * 0.8660254f * cosf(a);
+            float sy = wy + inner * 0.8660254f * sinf(a);
+            const HexColumn *hit = column_at(md, sx, sy);
+            EXPECT_TRUE(hit != nullptr);
+            EXPECT_EQ(hit->q, col.q);
+            EXPECT_EQ(hit->r, col.r);
+            EXPECT_NEAR(ground_height(md, sx, sy), col.height, 1e-6f);
+        }
+        EXPECT_GE(footprint_height(md, wx, wy, 0.25f), col.height);
+        EXPECT_NEAR(footprint_height(md, wx, wy, 0.0f), col.height, 1e-6f);
+    }
+    return true;
+}

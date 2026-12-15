@@ -179,7 +179,7 @@ DELVE_TEST(mesh_non_empty_when_columns_exist) {
 }
 
 DELVE_TEST(scene_uniforms_size_matches_gpu) {
-    EXPECT_EQ(sizeof(SceneUniforms), (size_t)272);
+    EXPECT_EQ(sizeof(SceneUniforms), (size_t)288);
     return true;
 }
 
@@ -195,6 +195,7 @@ DELVE_TEST(scene_uniforms_field_offsets) {
     EXPECT_EQ(offsetof(SceneUniforms, near_plane),       (size_t)224);
     EXPECT_EQ(offsetof(SceneUniforms, cam_world_x),      (size_t)240);
     EXPECT_EQ(offsetof(SceneUniforms, view_dir_x),       (size_t)256);
+    EXPECT_EQ(offsetof(SceneUniforms, actor_shadow_x),   (size_t)272);
     return true;
 }
 

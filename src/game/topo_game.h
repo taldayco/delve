@@ -14,6 +14,7 @@
 #include "render/background.h"
 #include "render/radiance_cascades.h"
 #include "render/skinned_renderer.h"
+#include "character/character_builder.h"
 #include <glm/glm.hpp>
 #include <vector>
 
@@ -32,6 +33,10 @@ public:
   bool                player_spawned = false;
   SkinnedRenderer     skinned_renderer;
   bool                skinned_char_loaded = false;
+  CharacterParams     character_params;
+  int                 character_race = 0;
+  bool                character_generated = true;
+  bool                character_dirty = true;
   RadianceCascades    rc;
   bool                rc_enabled = true;
   float               rc_intensity = 2.2f;

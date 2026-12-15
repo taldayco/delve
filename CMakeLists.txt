@@ -173,6 +173,9 @@ add_executable(topogen
     src/game/render/hybrid_animation.cpp
     src/game/render/skeletal_animation.cpp
     src/game/render/skinned_renderer.cpp
+    src/game/character/character_builder.cpp
+    src/game/character/cloth_sim.cpp
+    src/game/character/character_cloth.cpp
     src/game/terrain/instanced_terrain.cpp
 )
 
@@ -225,12 +228,21 @@ add_executable(delve_tests EXCLUDE_FROM_ALL
     src/test/tests/test_coordinate_system.cpp
     src/test/tests/test_skeletal_animation.cpp
     src/test/tests/test_skinned_character.cpp
+    src/test/tests/test_character_asset.cpp
+    src/test/tests/test_character_builder.cpp
+    src/test/tests/test_cloth.cpp
     src/test/tests/test_async_terrain.cpp
     src/test/tests/test_terrain_lighting.cpp
     src/game/render/skeletal_animation.cpp
     src/game/render/anim_math.cpp
+    src/game/character/character_builder.cpp
+    src/game/character/cloth_sim.cpp
+    src/game/character/character_cloth.cpp
     src/engine/camera/camera.cpp
     src/engine/core/task_system.cpp
+    src/engine/core/gltf_loader.cpp
+    src/engine/core/cgltf_impl.cpp
+    src/engine/core/stb_image_impl.cpp
     ${TERRAIN_PIPELINE_SOURCES}
 )
 
@@ -239,11 +251,14 @@ target_include_directories(delve_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/test
     ${CMAKE_CURRENT_SOURCE_DIR}/src/game
     ${CMAKE_CURRENT_SOURCE_DIR}/src/engine
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cgltf
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb
 )
 
 target_compile_definitions(delve_tests PRIVATE
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     DELVE_HEADLESS=1
+    ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
 )
 
 find_package(Threads REQUIRED)

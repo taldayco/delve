@@ -2,6 +2,7 @@
 #include "../../engine/gpu/gpu.h"
 #include "../rig.h"
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -14,6 +15,16 @@ static const char *s_shader_dir = SHADER_DIR;
 static const char *s_shader_dir = "shaders";
 #endif
 
+static void strip_bone_translations(GltfAnimationClip &clip, int root_bone) {
+  auto &ch = clip.channels;
+  ch.erase(std::remove_if(ch.begin(), ch.end(),
+                          [root_bone](const GltfAnimChannel &c) {
+                            return c.path == "translation" &&
+                                   c.bone_index != root_bone;
+                          }),
+           ch.end());
+}
+
 bool SkinnedRenderer::build_pipeline(SDL_Window *window) {
   if (!device_ || !assets_)
     return false;
@@ -24,7 +35,7 @@ bool SkinnedRenderer::build_pipeline(SDL_Window *window) {
 
   SDL_GPUShader *vert = assets_->load_shader(
       "skinned_char.vert", shader_dir + "/skinned_character.vert.glsl.spv",
-      SDL_GPU_SHADERSTAGE_VERTEX, 1, 1);
+      SDL_GPU_SHADERSTAGE_VERTEX, 2, 1);
   SDL_GPUShader *frag = assets_->load_shader(
       "skinned_char.frag", shader_dir + "/skinned_character.frag.glsl.spv",
       SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 3, 2);
@@ -40,7 +51,7 @@ bool SkinnedRenderer::build_pipeline(SDL_Window *window) {
   vbuf.pitch = (Uint32)sizeof(SkinnedVertex);
   vbuf.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
 
-  SDL_GPUVertexAttribute attrs[6] = {};
+  SDL_GPUVertexAttribute attrs[7] = {};
   attrs[0] = {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
               (Uint32)offsetof(SkinnedVertex, position)};
   attrs[1] = {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
@@ -53,6 +64,8 @@ bool SkinnedRenderer::build_pipeline(SDL_Window *window) {
               (Uint32)offsetof(SkinnedVertex, joints)};
   attrs[5] = {5, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
               (Uint32)offsetof(SkinnedVertex, weights)};
+  attrs[6] = {6, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM,
+              (Uint32)offsetof(SkinnedVertex, color)};
 
   SDL_GPUColorTargetDescription color_desc = {};
   color_desc.format = sc_fmt;
@@ -63,11 +76,11 @@ bool SkinnedRenderer::build_pipeline(SDL_Window *window) {
   pi.vertex_input_state.vertex_buffer_descriptions = &vbuf;
   pi.vertex_input_state.num_vertex_buffers = 1;
   pi.vertex_input_state.vertex_attributes = attrs;
-  pi.vertex_input_state.num_vertex_attributes = 6;
+  pi.vertex_input_state.num_vertex_attributes = 7;
   pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
   pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
   pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_BACK;
-  pi.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+  pi.rasterizer_state.front_face = SDL_GPU_FRONTFACE_CLOCKWISE;
   pi.target_info.color_target_descriptions = &color_desc;
   pi.target_info.num_color_targets = 1;
   pi.target_info.has_depth_stencil_target = true;
@@ -80,8 +93,20 @@ bool SkinnedRenderer::build_pipeline(SDL_Window *window) {
     SDL_ReleaseGPUGraphicsPipeline(device_, pipeline_);
     pipeline_ = nullptr;
   }
+  if (outline_pipeline_) {
+    SDL_ReleaseGPUGraphicsPipeline(device_, outline_pipeline_);
+    outline_pipeline_ = nullptr;
+  }
+  if (cloth_pipeline_) {
+    SDL_ReleaseGPUGraphicsPipeline(device_, cloth_pipeline_);
+    cloth_pipeline_ = nullptr;
+  }
   pipeline_ = SDL_CreateGPUGraphicsPipeline(device_, &pi);
-  if (!pipeline_) {
+  pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_FRONT;
+  outline_pipeline_ = SDL_CreateGPUGraphicsPipeline(device_, &pi);
+  pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+  cloth_pipeline_ = SDL_CreateGPUGraphicsPipeline(device_, &pi);
+  if (!pipeline_ || !outline_pipeline_ || !cloth_pipeline_) {
     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                  "SkinnedRenderer: pipeline creation failed: %s",
                  SDL_GetError());
@@ -140,6 +165,15 @@ void SkinnedRenderer::cleanup() {
     SDL_ReleaseGPUGraphicsPipeline(device_, pipeline_);
     pipeline_ = nullptr;
   }
+  if (outline_pipeline_) {
+    SDL_ReleaseGPUGraphicsPipeline(device_, outline_pipeline_);
+    outline_pipeline_ = nullptr;
+  }
+  if (cloth_pipeline_) {
+    SDL_ReleaseGPUGraphicsPipeline(device_, cloth_pipeline_);
+    cloth_pipeline_ = nullptr;
+  }
+  release_cloth_buffers();
   if (vbo_) {
     SDL_ReleaseGPUBuffer(device_, vbo_);
     vbo_ = nullptr;
@@ -178,39 +212,28 @@ void SkinnedRenderer::load_character(const std::string &path) {
   }
 
   skeleton_ = asset.skeleton;
+  base_skeleton_ = asset.skeleton;
+  root_motion_scale_ = 1.0f;
 
-  std::vector<SkinnedVertex> all_verts;
-  std::vector<uint32_t> all_idx;
+  authored_vertices_.clear();
+  authored_indices_.clear();
   for (auto &mesh : asset.meshes) {
-    uint32_t base = (uint32_t)all_verts.size();
-    all_verts.insert(all_verts.end(), mesh.vertices.begin(),
-                     mesh.vertices.end());
+    uint32_t base = (uint32_t)authored_vertices_.size();
+    authored_vertices_.insert(authored_vertices_.end(), mesh.vertices.begin(),
+                              mesh.vertices.end());
     for (uint32_t idx : mesh.indices)
-      all_idx.push_back(base + idx);
+      authored_indices_.push_back(base + idx);
   }
-  index_count_ = (uint32_t)all_idx.size();
+  character_height_ = 0.0f;
+  for (const SkinnedVertex &v : authored_vertices_)
+    character_height_ = std::max(character_height_, v.position.y);
 
-  if (vbo_) {
-    SDL_ReleaseGPUBuffer(device_, vbo_);
-    vbo_ = nullptr;
-  }
-  if (ibo_) {
-    SDL_ReleaseGPUBuffer(device_, ibo_);
-    ibo_ = nullptr;
-  }
-
-  vbo_ = gpu_upload_buffer(device_, all_verts.data(),
-                           (uint32_t)(all_verts.size() * sizeof(SkinnedVertex)),
-                           SDL_GPU_BUFFERUSAGE_VERTEX);
-  ibo_ = gpu_upload_buffer(device_, all_idx.data(),
-                           (uint32_t)(all_idx.size() * sizeof(uint32_t)),
-                           SDL_GPU_BUFFERUSAGE_INDEX);
-
-  if (!vbo_ || !ibo_) {
-    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                 "SkinnedRenderer: VBO/IBO upload failed");
+  upload_mesh(authored_vertices_, authored_indices_);
+  if (!vbo_ || !ibo_)
     return;
-  }
+
+  for (auto &clip : asset.animations)
+    strip_bone_translations(clip, skeleton_.root_bone_index);
 
   for (auto &clip : asset.animations)
     clips_[clip.name] = std::move(clip);
@@ -232,8 +255,136 @@ void SkinnedRenderer::load_character(const std::string &path) {
 
   char_loaded_ = true;
   SDL_Log("SkinnedRenderer: loaded '%s' (%u verts, %u indices, %zu bones)",
-          path.c_str(), (uint32_t)all_verts.size(), index_count_,
+          path.c_str(), (uint32_t)authored_vertices_.size(), index_count_,
           skeleton_.bones.size());
+}
+
+void SkinnedRenderer::upload_mesh(const std::vector<SkinnedVertex> &verts,
+                                  const std::vector<uint32_t> &indices) {
+  if (vbo_) {
+    SDL_ReleaseGPUBuffer(device_, vbo_);
+    vbo_ = nullptr;
+  }
+  if (ibo_) {
+    SDL_ReleaseGPUBuffer(device_, ibo_);
+    ibo_ = nullptr;
+  }
+  index_count_ = 0;
+  if (verts.empty() || indices.empty())
+    return;
+
+  vbo_ = gpu_upload_buffer(device_, verts.data(),
+                           (uint32_t)(verts.size() * sizeof(SkinnedVertex)),
+                           SDL_GPU_BUFFERUSAGE_VERTEX);
+  ibo_ = gpu_upload_buffer(device_, indices.data(),
+                           (uint32_t)(indices.size() * sizeof(uint32_t)),
+                           SDL_GPU_BUFFERUSAGE_INDEX);
+  if (!vbo_ || !ibo_) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "SkinnedRenderer: VBO/IBO upload failed");
+    return;
+  }
+  index_count_ = (uint32_t)indices.size();
+}
+
+void SkinnedRenderer::set_character(const CharacterBuild &build) {
+  if (!initialized_ || !char_loaded_ || !build.ok)
+    return;
+  skeleton_          = build.skeleton;
+  root_motion_scale_ = build.root_motion_scale;
+  character_height_  = build.height_m;
+  upload_mesh(build.vertices, build.indices);
+  cloth_.init(build);
+  rebuild_cloth_buffers();
+}
+
+void SkinnedRenderer::release_cloth_buffers() {
+  if (cloth_vbo_) {
+    SDL_ReleaseGPUBuffer(device_, cloth_vbo_);
+    cloth_vbo_ = nullptr;
+  }
+  if (cloth_ibo_) {
+    SDL_ReleaseGPUBuffer(device_, cloth_ibo_);
+    cloth_ibo_ = nullptr;
+  }
+  if (cloth_transfer_) {
+    SDL_ReleaseGPUTransferBuffer(device_, cloth_transfer_);
+    cloth_transfer_ = nullptr;
+  }
+  cloth_index_count_  = 0;
+  cloth_vertex_bytes_ = 0;
+}
+
+void SkinnedRenderer::rebuild_cloth_buffers() {
+  release_cloth_buffers();
+  cloth_world_.clear();
+  if (cloth_.empty())
+    return;
+
+  const uint32_t bytes =
+      (uint32_t)(cloth_.vertices().size() * sizeof(SkinnedVertex));
+
+  SDL_GPUBufferCreateInfo bi = {};
+  bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+  bi.size = bytes;
+  cloth_vbo_ = SDL_CreateGPUBuffer(device_, &bi);
+
+  SDL_GPUTransferBufferCreateInfo tbi = {};
+  tbi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+  tbi.size = bytes;
+  cloth_transfer_ = SDL_CreateGPUTransferBuffer(device_, &tbi);
+
+  cloth_ibo_ = gpu_upload_buffer(
+      device_, cloth_.indices().data(),
+      (uint32_t)(cloth_.indices().size() * sizeof(uint32_t)),
+      SDL_GPU_BUFFERUSAGE_INDEX);
+
+  if (!cloth_vbo_ || !cloth_transfer_ || !cloth_ibo_) {
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "SkinnedRenderer: cloth buffer creation failed");
+    release_cloth_buffers();
+    return;
+  }
+  cloth_index_count_  = (uint32_t)cloth_.indices().size();
+  cloth_vertex_bytes_ = bytes;
+}
+
+void SkinnedRenderer::simulate_cloth(const std::vector<BoneLocalTransform> &locals,
+                                     const glm::mat4 &visual_root, float scale,
+                                     float ground_z, float dt) {
+  if (!initialized_ || !char_loaded_ || cloth_.empty())
+    return;
+
+  BonePalette visual = compute_bone_palette(skeleton_, locals, visual_root);
+
+  ClothStepParams params;
+  params.gravity           = glm::vec3(0.0f, 0.0f, -9.8f * scale * cloth_gravity);
+  params.up                = glm::vec3(0.0f, 0.0f, 1.0f);
+  params.ground_height     = 0.0f;
+  params.margin            = 0.012f * scale;
+  params.damping           = cloth_drag;
+  params.teleport_distance = 1.5f * scale;
+  cloth_.step(dt, visual, params);
+
+  const float squash = AnimationConfig::ISO_CHAR_HEIGHT_SCALE;
+  cloth_world_ = cloth_.vertices();
+  for (SkinnedVertex &v : cloth_world_) {
+    v.position.z = ground_z + squash * v.position.z;
+    v.normal.z *= squash;
+  }
+}
+
+void SkinnedRenderer::use_authored_character() {
+  if (!initialized_ || !char_loaded_)
+    return;
+  skeleton_          = base_skeleton_;
+  root_motion_scale_ = 1.0f;
+  character_height_  = 0.0f;
+  for (const SkinnedVertex &v : authored_vertices_)
+    character_height_ = std::max(character_height_, v.position.y);
+  upload_mesh(authored_vertices_, authored_indices_);
+  cloth_.init(CharacterBuild{});
+  rebuild_cloth_buffers();
 }
 
 void SkinnedRenderer::load_animation(const std::string &name,
@@ -265,6 +416,7 @@ void SkinnedRenderer::load_animation(const std::string &name,
       remapped.push_back(std::move(ch));
     }
     clip.channels = std::move(remapped);
+    strip_bone_translations(clip, skeleton_.root_bone_index);
     clips_[name] = std::move(clip);
   }
   SDL_Log("SkinnedRenderer: loaded animation '%s' (%zu channels remapped)",
@@ -336,6 +488,23 @@ void SkinnedRenderer::prepare(SDL_GPUCommandBuffer *cmd) {
   dst.offset = 0;
   dst.size = (Uint32)sizeof(BonePalette);
   SDL_UploadToGPUBuffer(cp, &src, &dst, true);
+
+  const uint32_t cloth_bytes =
+      (uint32_t)(cloth_world_.size() * sizeof(SkinnedVertex));
+  if (cloth_vbo_ && cloth_transfer_ && cloth_bytes > 0 &&
+      cloth_bytes == cloth_vertex_bytes_) {
+    void *cm = SDL_MapGPUTransferBuffer(device_, cloth_transfer_, true);
+    if (cm) {
+      std::memcpy(cm, cloth_world_.data(), cloth_bytes);
+      SDL_UnmapGPUTransferBuffer(device_, cloth_transfer_);
+      SDL_GPUTransferBufferLocation csrc = {};
+      csrc.transfer_buffer = cloth_transfer_;
+      SDL_GPUBufferRegion cdst = {};
+      cdst.buffer = cloth_vbo_;
+      cdst.size = cloth_bytes;
+      SDL_UploadToGPUBuffer(cp, &csrc, &cdst, true);
+    }
+  }
   SDL_EndGPUCopyPass(cp);
 }
 
@@ -355,25 +524,57 @@ void SkinnedRenderer::draw(SDL_GPURenderPass *pass, SDL_GPUCommandBuffer *cmd,
     return;
   }
 
-  SDL_BindGPUGraphicsPipeline(pass, pipeline_);
+  struct CharacterDrawUniforms {
+    float squash, outline_width, rim, is_outline;
+    float ground_x, ground_y, ground_z, facet;
+    float outline_r, outline_g, outline_b, _pad1;
+  };
 
-  SDL_BindGPUVertexStorageBuffers(pass, 0, &bone_ssbo_, 1);
+  auto draw_with = [&](SDL_GPUGraphicsPipeline *pipeline, bool outline,
+                       SDL_GPUBuffer *vbuf, SDL_GPUBuffer *ibuf, uint32_t count) {
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
 
-  SDL_GPUTextureSamplerBinding tsb[2] = {{light_tex, light_smp},
-                                         {fluence_tex, fluence_smp}};
-  SDL_BindGPUFragmentSamplers(pass, 0, tsb, 2);
+    SDL_BindGPUVertexStorageBuffers(pass, 0, &bone_ssbo_, 1);
 
-  SDL_GPUBuffer *frag_ssbos[3] = {lights_ssbo, light_grid_ssbo,
-                                  light_indices_ssbo};
-  SDL_BindGPUFragmentStorageBuffers(pass, 0, frag_ssbos, 3);
+    SDL_GPUTextureSamplerBinding tsb[2] = {{light_tex, light_smp},
+                                           {fluence_tex, fluence_smp}};
+    SDL_BindGPUFragmentSamplers(pass, 0, tsb, 2);
 
-  SDL_PushGPUVertexUniformData(cmd, 0, &uniforms, sizeof(SceneUniforms));
-  SDL_PushGPUFragmentUniformData(cmd, 0, &uniforms, sizeof(SceneUniforms));
+    SDL_GPUBuffer *frag_ssbos[3] = {lights_ssbo, light_grid_ssbo,
+                                    light_indices_ssbo};
+    SDL_BindGPUFragmentStorageBuffers(pass, 0, frag_ssbos, 3);
 
-  SDL_GPUBufferBinding vb = {vbo_, 0};
-  SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
-  SDL_GPUBufferBinding ib = {ibo_, 0};
-  SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    CharacterDrawUniforms cu = {};
+    cu.squash        = AnimationConfig::ISO_CHAR_HEIGHT_SCALE;
+    cu.outline_width = outline ? outline_width : 0.0f;
+    cu.rim           = rim_strength;
+    cu.is_outline    = outline ? 1.0f : 0.0f;
+    cu.ground_x      = ground_position.x;
+    cu.ground_y      = ground_position.y;
+    cu.ground_z      = ground_position.z;
+    cu.facet         = facet;
+    cu.outline_r     = outline_color.r;
+    cu.outline_g     = outline_color.g;
+    cu.outline_b     = outline_color.b;
 
-  SDL_DrawGPUIndexedPrimitives(pass, index_count_, 1, 0, 0, 0);
+    SDL_PushGPUVertexUniformData(cmd, 0, &uniforms, sizeof(SceneUniforms));
+    SDL_PushGPUVertexUniformData(cmd, 1, &cu, sizeof(cu));
+    SDL_PushGPUFragmentUniformData(cmd, 0, &uniforms, sizeof(SceneUniforms));
+
+    SDL_GPUBufferBinding vb = {vbuf, 0};
+    SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+    SDL_GPUBufferBinding ib = {ibuf, 0};
+    SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+
+    SDL_DrawGPUIndexedPrimitives(pass, count, 1, 0, 0, 0);
+  };
+
+  draw_with(pipeline_, false, vbo_, ibo_, index_count_);
+  const bool cloth_ready = cloth_pipeline_ && cloth_vbo_ && cloth_ibo_ &&
+                           cloth_index_count_ > 0 &&
+                           cloth_world_.size() * sizeof(SkinnedVertex) == cloth_vertex_bytes_;
+  if (cloth_ready)
+    draw_with(cloth_pipeline_, false, cloth_vbo_, cloth_ibo_, cloth_index_count_);
+  if (outline_pipeline_ && outline_width > 0.0f)
+    draw_with(outline_pipeline_, true, vbo_, ibo_, index_count_);
 }

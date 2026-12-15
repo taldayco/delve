@@ -43,8 +43,9 @@ struct SkinnedVertex {
     glm::vec4    tangent;
     uint8_t      joints[4];
     float        weights[4];
+    uint8_t      color[4];
 };
-static_assert(sizeof(SkinnedVertex) == 68, "SkinnedVertex must be 68 bytes");
+static_assert(sizeof(SkinnedVertex) == 72, "SkinnedVertex must be 72 bytes");
 
 struct GltfBone {
     std::string  name;

@@ -314,3 +314,29 @@ DELVE_TEST(bone_map_matches_mixamo_style_names) {
   EXPECT_EQ(m.r_foot, 10);
   return true;
 }
+
+DELVE_TEST(two_bone_ik_reaches_target_and_keeps_bone_lengths) {
+  glm::vec3 hip(0.f, 0.f, 1.0f), knee(0.02f, 0.05f, 0.55f), ankle(0.f, 0.f, 0.1f);
+  glm::vec3 targets[] = {{0.f, 0.f, 0.35f}, {0.2f, 0.1f, 0.25f}, {-0.1f, 0.3f, 0.4f}, {0.f, 0.f, 0.1f}};
+  for (const glm::vec3 &target : targets) {
+    TwoBoneIK ik = solve_two_bone_ik(hip, knee, ankle, target, glm::vec3(1.f, 0.f, 0.f));
+    EXPECT_NEAR(glm::length(ik.end - target), 0.0f, 2e-3f);
+    EXPECT_NEAR(glm::length(ik.mid - hip), glm::length(knee - hip), 1e-4f);
+    EXPECT_NEAR(glm::length(ik.end - ik.mid), glm::length(ankle - knee), 1e-4f);
+    glm::vec3 lower_dir = ik.upper_delta * ik.lower_delta * (ankle - knee);
+    EXPECT_NEAR(glm::length(ik.mid + lower_dir - ik.end), 0.0f, 1e-4f);
+  }
+  return true;
+}
+
+DELVE_TEST(two_bone_ik_clamps_unreachable_targets) {
+  glm::vec3 hip(0.f, 0.f, 1.0f), knee(0.f, 0.05f, 0.55f), ankle(0.f, 0.f, 0.1f);
+  glm::vec3 target(0.f, 0.f, -3.0f);
+  TwoBoneIK ik = solve_two_bone_ik(hip, knee, ankle, target, glm::vec3(1.f, 0.f, 0.f));
+  float reach = glm::length(knee - hip) + glm::length(ankle - knee);
+  EXPECT_TRUE(std::isfinite(ik.end.x + ik.end.y + ik.end.z));
+  EXPECT_TRUE(glm::length(ik.end - hip) <= reach + 1e-4f);
+  EXPECT_NEAR(ik.end.x, 0.0f, 1e-3f);
+  EXPECT_TRUE(ik.end.z < ankle.z);
+  return true;
+}

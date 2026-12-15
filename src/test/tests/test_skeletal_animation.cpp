@@ -7,8 +7,8 @@
 #include <cmath>
 #include <cstring>
 
-DELVE_TEST(skinned_vertex_size_68_bytes) {
-    EXPECT_EQ((int)sizeof(SkinnedVertex), 68);
+DELVE_TEST(skinned_vertex_size_72_bytes) {
+    EXPECT_EQ((int)sizeof(SkinnedVertex), 72);
     return true;
 }
 
@@ -21,6 +21,7 @@ DELVE_TEST(skinned_vertex_field_offsets) {
     EXPECT_EQ((int)(reinterpret_cast<const uint8_t *>(&v.tangent)   - base), 32);
     EXPECT_EQ((int)(reinterpret_cast<const uint8_t *>(&v.joints)    - base), 48);
     EXPECT_EQ((int)(reinterpret_cast<const uint8_t *>(&v.weights)   - base), 52);
+    EXPECT_EQ((int)(reinterpret_cast<const uint8_t *>(&v.color)     - base), 68);
     return true;
 }
 

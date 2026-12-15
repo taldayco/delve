@@ -49,6 +49,58 @@ float sphere_trace_height(const MapData &map, float wx, float wy, float radius) 
     return max_h;
 }
 
+void build_column_lookup(MapData &map) {
+    map.column_lookup.clear();
+    map.lookup_qn = map.lookup_rn = 0;
+    if (map.columns.empty()) return;
+
+    int q0 = map.columns[0].q, q1 = q0, r0 = map.columns[0].r, r1 = r0;
+    for (const HexColumn &c : map.columns) {
+        q0 = std::min(q0, c.q); q1 = std::max(q1, c.q);
+        r0 = std::min(r0, c.r); r1 = std::max(r1, c.r);
+    }
+    map.lookup_q0 = q0;
+    map.lookup_r0 = r0;
+    map.lookup_qn = q1 - q0 + 1;
+    map.lookup_rn = r1 - r0 + 1;
+    map.column_lookup.assign((size_t)map.lookup_qn * (size_t)map.lookup_rn, -1);
+    for (size_t i = 0; i < map.columns.size(); ++i) {
+        const HexColumn &c = map.columns[i];
+        map.column_lookup[(size_t)(c.r - r0) * map.lookup_qn + (size_t)(c.q - q0)] = (int32_t)i;
+    }
+}
+
+const HexColumn *column_at(const MapData &map, float wx, float wy) {
+    if (map.column_lookup.empty()) return nullptr;
+    HexCoord h = pixel_to_hex(wx * Config::HEX_SIZE, wy * Config::HEX_SIZE, Config::HEX_SIZE);
+    int q = h.q - map.lookup_q0, r = h.r - map.lookup_r0;
+    if (q < 0 || r < 0 || q >= map.lookup_qn || r >= map.lookup_rn) return nullptr;
+    int32_t idx = map.column_lookup[(size_t)r * map.lookup_qn + (size_t)q];
+    if (idx < 0 || (size_t)idx >= map.columns.size()) return nullptr;
+    return &map.columns[idx];
+}
+
+float ground_height(const MapData &map, float wx, float wy) {
+    if (const HexColumn *col = column_at(map, wx, wy)) return col->height;
+    return sample_world_height(map, wx, wy);
+}
+
+float footprint_height(const MapData &map, float wx, float wy, float radius) {
+    const HexColumn *center = column_at(map, wx, wy);
+    float max_h = center ? center->height : sample_world_height(map, wx, wy);
+    if (radius <= 0.0f) return max_h;
+
+    for (int i = 0; i < 8; ++i) {
+        float angle = i * (2.0f * 3.14159265358979323846f / 8.0f);
+        float sx = wx + radius * cosf(angle);
+        float sy = wy + radius * sinf(angle);
+        const HexColumn *col = column_at(map, sx, sy);
+        if (col) max_h = std::max(max_h, col->height);
+        else if (!center) max_h = std::max(max_h, sample_world_height(map, sx, sy));
+    }
+    return max_h;
+}
+
 glm::vec3 sample_terrain_normal(const MapData &map, float wx, float wy) {
     constexpr float eps = 0.05f;
     float hL = sample_world_height(map, wx - eps, wy);

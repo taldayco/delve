@@ -384,6 +384,7 @@ GltfSkinnedAsset load_gltf_skinned(const std::string &path) {
                 const cgltf_accessor *tan_acc    = nullptr;
                 const cgltf_accessor *joint_acc  = nullptr;
                 const cgltf_accessor *weight_acc = nullptr;
+                const cgltf_accessor *color_acc  = nullptr;
 
                 for (cgltf_size ai = 0; ai < prim.attributes_count; ++ai) {
                     const cgltf_attribute &attr = prim.attributes[ai];
@@ -394,6 +395,7 @@ GltfSkinnedAsset load_gltf_skinned(const std::string &path) {
                         case cgltf_attribute_type_tangent:  tan_acc    = attr.data; break;
                         case cgltf_attribute_type_joints:   if (attr.index == 0) joint_acc  = attr.data; break;
                         case cgltf_attribute_type_weights:  if (attr.index == 0) weight_acc = attr.data; break;
+                        case cgltf_attribute_type_color:    if (attr.index == 0) color_acc  = attr.data; break;
                         default: break;
                     }
                 }
@@ -427,6 +429,13 @@ GltfSkinnedAsset load_gltf_skinned(const std::string &path) {
 
                     if (weight_acc) { cgltf_accessor_read_float(weight_acc, vi, sv.weights, 4); }
                     else { sv.weights[0]=1; sv.weights[1]=sv.weights[2]=sv.weights[3]=0; }
+
+                    float rgba[4] = {1,1,1,1};
+                    if (color_acc) cgltf_accessor_read_float(color_acc, vi, rgba, 4);
+                    for (int ci = 0; ci < 4; ++ci) {
+                        float cl = rgba[ci] < 0.f ? 0.f : (rgba[ci] > 1.f ? 1.f : rgba[ci]);
+                        sv.color[ci] = (uint8_t)(cl * 255.0f + 0.5f);
+                    }
                 }
 
                 if (prim.indices) {

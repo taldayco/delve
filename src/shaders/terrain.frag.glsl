@@ -22,5 +22,6 @@ void main() {
     lit += dithered * sample_rc_fluence(frag_normal, frag_world_pos.z) * RC_INTENSITY;
 
     vec3 final_color = apply_sky_ambient(lit, dithered, frag_normal, tl.g);
+    final_color *= actor_shadow_factor(frag_world_pos);
     out_color = vec4(encode_output_exp(final_color, EXPOSURE), 1.0);
 }

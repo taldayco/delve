@@ -56,6 +56,32 @@ static bool hex_fits_in_plateau(int q, int r, float hex_size,
   return false;
 }
 
+static void hex_sample_point(int q, int r, float hex_size, float &cx, float &cy,
+                             float &sx, float &sy) {
+  hex_to_pixel(q, r, hex_size, cx, cy);
+  uint32_t hv = hash2d(q, r);
+  sx = cx + ((hv & 0xFF) / 255.0f - 0.5f) * hex_size * 0.3f;
+  sy = cy + (((hv >> 8) & 0xFF) / 255.0f - 0.5f) * hex_size * 0.3f;
+}
+
+bool hex_in_domain(const MapData &data, int q, int r, float hex_size) {
+  float cx, cy, sx, sy;
+  hex_sample_point(q, r, hex_size, cx, cy, sx, sy);
+  if (sx < 0 || sx >= data.width - 1 || sy < 0 || sy >= data.height - 1) return false;
+  int px = (int)cx, py = (int)cy;
+  if (px < 0 || px >= data.width || py < 0 || py >= data.height) return false;
+  return data.in_land(px, py) && data.in_land((int)sx, (int)sy);
+}
+
+HexRange hex_domain_range(const MapData &data, float hex_size) {
+  HexCoord c0 = pixel_to_hex(0, 0, hex_size);
+  HexCoord c1 = pixel_to_hex((float)data.width, 0, hex_size);
+  HexCoord c2 = pixel_to_hex(0, (float)data.height, hex_size);
+  HexCoord c3 = pixel_to_hex((float)data.width, (float)data.height, hex_size);
+  return {std::min({c0.q, c1.q, c2.q, c3.q}) - 2, std::max({c0.q, c1.q, c2.q, c3.q}) + 2,
+          std::min({c0.r, c1.r, c2.r, c3.r}) - 2, std::max({c0.r, c1.r, c2.r, c3.r}) + 2};
+}
+
 std::vector<HexColumn>
 generate_basalt_columns_v2(MapData &data, float hex_size,
                            const WorleyBasaltParams &params) {
@@ -63,15 +89,9 @@ generate_basalt_columns_v2(MapData &data, float hex_size,
   int height = data.height;
   std::vector<HexColumn> columns;
 
-  HexCoord c0 = pixel_to_hex(0, 0, hex_size);
-  HexCoord c1 = pixel_to_hex(width, 0, hex_size);
-  HexCoord c2 = pixel_to_hex(0, height, hex_size);
-  HexCoord c3 = pixel_to_hex(width, height, hex_size);
-
-  int q_min = std::min({c0.q, c1.q, c2.q, c3.q}) - 2;
-  int q_max = std::max({c0.q, c1.q, c2.q, c3.q}) + 2;
-  int r_min = std::min({c0.r, c1.r, c2.r, c3.r}) - 2;
-  int r_max = std::max({c0.r, c1.r, c2.r, c3.r}) + 2;
+  const HexRange range = hex_domain_range(data, hex_size);
+  const int q_min = range.q_min, q_max = range.q_max;
+  const int r_min = range.r_min, r_max = range.r_max;
 
   for (int q = q_min; q <= q_max; ++q) {
     for (int r = r_min; r <= r_max; ++r) {
@@ -84,12 +104,7 @@ generate_basalt_columns_v2(MapData &data, float hex_size,
       float sx = cx + jx;
       float sy = cy + jy;
 
-      if (sx < 0 || sx >= width - 1 || sy < 0 || sy >= height - 1)
-        continue;
-
-      int px = (int)cx;
-      int py = (int)cy;
-      if (px < 0 || px >= width || py < 0 || py >= height)
+      if (!hex_in_domain(data, q, r, hex_size))
         continue;
 
       float cell_val = sample_bilinear(data.worley_cell_value, width, height, sx, sy);

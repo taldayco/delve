@@ -124,7 +124,8 @@ TerrainMesh build_terrain_mesh(const TerrainState &terrain, const MapData &map_d
     uint32_t base_idx = (uint32_t)mesh.lava_vertices.size();
     for (const auto &v : lava.mesh.vertices) {
       mesh.lava_vertices.push_back({v.x * inv_unit, v.y * inv_unit,
-                                    v.base_z, lava.time_offset});
+                                    v.base_z, lava.time_offset, v.wall,
+                                    v.cell_x * inv_unit, v.cell_y * inv_unit});
     }
     for (uint32_t idx : lava.mesh.indices) {
       mesh.lava_indices.push_back(base_idx + idx);

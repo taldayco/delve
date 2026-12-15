@@ -27,6 +27,7 @@ void CharacterCloth::init(const CharacterBuild &build) {
         topo.rows   = rest.rows;
         topo.wrap   = rest.wrap;
         topo.pinned = rest.pinned;
+        topo.follow = rest.follow;
         std::vector<glm::vec3> positions;
         positions.reserve(rest.vertices.size());
         for (const SkinnedVertex &v : rest.vertices) positions.push_back(v.position);
@@ -104,6 +105,16 @@ void CharacterCloth::step(float dt, const BonePalette &palette, const ClothStepP
         for (size_t i = 0; i < x.size(); ++i) {
             float len = glm::length(out[i].normal);
             out[i].normal = len > 1e-12f ? out[i].normal / len : glm::vec3(0.0f, 0.0f, 1.0f);
+        }
+        if (patch.rest.wrap && patch.rest.rows >= 2) {
+            // A wrapped patch closes on a pole in its last row; its tiny triangles give
+            // noisy normals, so borrow the average of the ring before it.
+            const int cols = patch.rest.cols, last = (patch.rest.rows - 1) * cols;
+            glm::vec3 sum(0.0f);
+            for (int c = 0; c < cols; ++c) sum += out[last - cols + c].normal;
+            float len = glm::length(sum);
+            if (len > 1e-6f)
+                for (int c = 0; c < cols; ++c) out[last + c].normal = sum / len;
         }
     }
     reset_pending_ = false;

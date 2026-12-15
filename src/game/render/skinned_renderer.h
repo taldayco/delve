@@ -47,6 +47,12 @@ public:
     void simulate_cloth(const std::vector<BoneLocalTransform> &locals,
                         const glm::mat4 &visual_root, float scale, float ground_z, float dt);
     bool has_cloth() const { return !cloth_.empty(); }
+
+    // A rigid prop (the held or dropped weapon). `visual` places it in visual space:
+    // world x/y, unsquashed height above ground_z.
+    // Returns the prop's id. `flash` (0..1) whitens it, for hit feedback.
+    int  add_prop(const std::vector<SkinnedVertex> &verts, const std::vector<uint32_t> &indices);
+    void set_prop_pose(int prop, const glm::mat4 &visual, float ground_z, bool visible, float flash = 0.0f);
     float cloth_max_stretch() const { return cloth_.max_stretch(); }
 
     const GltfSkeleton &get_skeleton() const { return skeleton_; }
@@ -82,7 +88,18 @@ private:
     uint32_t                 cloth_index_count_ = 0;
     uint32_t                 cloth_vertex_bytes_ = 0;
     CharacterCloth           cloth_;
-    std::vector<SkinnedVertex> cloth_world_;
+    std::vector<SkinnedVertex> cloth_world_;   // cloth vertices, then prop vertices
+    struct Prop {
+        std::vector<SkinnedVertex> rest;
+        std::vector<uint32_t>      indices;
+        glm::mat4                  visual{1.0f};
+        float                      ground_z = 0.0f;
+        float                      flash    = 0.0f;
+        bool                       visible  = false;
+        size_t                     first    = 0;   // offset into cloth_world_
+    };
+    std::vector<Prop> props_;
+    void write_prop_vertices(Prop &prop);
     SDL_GPUBuffer           *vbo_           = nullptr;
     SDL_GPUBuffer           *ibo_           = nullptr;
     SDL_GPUBuffer           *bone_ssbo_     = nullptr;

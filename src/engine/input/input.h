@@ -1,5 +1,6 @@
 #pragma once
 #include <SDL3/SDL.h>
+#include <cstdint>
 #include <unordered_map>
 
 enum class Action {
@@ -8,6 +9,10 @@ enum class Action {
   MoveLeft,
   MoveRight,
   Interact,
+  AttackSlash,
+  AttackOverhead,
+  AttackStab,
+  Block,
   Cancel,
   Pause,
   ZoomIn,
@@ -32,6 +37,9 @@ struct InputState {
   bool mouse_left_held = false;
   bool mouse_right_pressed = false;
   bool mouse_right_held = false;
+  float wheel_y = 0.0f;          // this frame's scroll, + = away from the user
+  bool mouse_seen = false;       // the cursor has been over a window at least once
+  uint32_t mouse_window_id = 0;  // window the cursor position is relative to
 };
 
 class InputSystem {

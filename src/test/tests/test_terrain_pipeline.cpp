@@ -135,3 +135,55 @@ DELVE_TEST(pipeline_mesh_valid_normals) {
   EXPECT_GT(validity, 0.99f);
   return true;
 }
+
+DELVE_TEST(land_mask_is_one_irregular_landmass_and_bounds_the_terrain) {
+  MapData md;
+  md.allocate(256, 256);
+  ElevationParams elev; elev.seed = 42;
+  RiverParams river;    river.seed = 43;
+  WorleyParams worley;  worley.seed = 44;
+  CompositionParams comp;
+  compose_layers(md, elev, river, worley, comp, nullptr);
+
+  EXPECT_EQ(md.land_mask.size(), (size_t)(256 * 256));
+  size_t land = 0;
+  for (uint8_t v : md.land_mask) land += v;
+  EXPECT_TRUE(land > md.land_mask.size() / 5);
+  EXPECT_TRUE(land < md.land_mask.size() * 9 / 10);
+  for (int i = 0; i < 256; ++i) {
+    EXPECT_TRUE(!md.in_land(i, 0) && !md.in_land(i, 255) && !md.in_land(0, i) && !md.in_land(255, i));
+  }
+
+  // flood from one land pixel reaches all of it
+  std::vector<uint8_t> seen(md.land_mask.size(), 0);
+  std::vector<int> stack;
+  for (size_t i = 0; i < md.land_mask.size(); ++i)
+    if (md.land_mask[i]) { stack.push_back((int)i); seen[i] = 1; break; }
+  size_t reached = 0;
+  while (!stack.empty()) {
+    int idx = stack.back(); stack.pop_back(); ++reached;
+    int x = idx % 256, y = idx / 256;
+    const int nbr[4] = {x > 0 ? idx - 1 : -1, x < 255 ? idx + 1 : -1, y > 0 ? idx - 256 : -1, y < 255 ? idx + 256 : -1};
+    for (int nb : nbr) if (nb >= 0 && md.land_mask[nb] && !seen[nb]) { seen[nb] = 1; stack.push_back(nb); }
+  }
+  EXPECT_EQ(reached, land);
+
+  md.columns = generate_basalt_columns_v2(md, Config::HEX_SIZE);
+  EXPECT_TRUE(!md.columns.empty());
+  for (const HexColumn &c : md.columns) {
+    float cx, cy;
+    hex_to_pixel(c.q, c.r, Config::HEX_SIZE, cx, cy);
+    EXPECT_TRUE(md.in_land((int)cx, (int)cy));
+  }
+  auto fill = generate_lava_and_void(md, comp.void_chance, worley.seed);
+  for (const LavaBody &body : fill.lava_bodies)
+    for (const LavaVertex &v : body.mesh.vertices)
+      EXPECT_TRUE(md.in_land((int)v.cell_x, (int)v.cell_y));
+
+  CompositionParams square = comp;
+  square.shape_roughness = 0.0f;
+  generate_land_mask(md, square, elev.seed);
+  EXPECT_TRUE(md.land_mask.empty());
+  EXPECT_TRUE(md.in_land(0, 0));
+  return true;
+}

@@ -107,14 +107,14 @@ void AnimationMixer::update(float dt) {
         current_time_ += scaled_dt;
         while (current_time_ >= current_clip_->duration)
             current_time_ -= current_clip_->duration;
-        if (current_time_ < 0.f) current_time_ = 0.f;
+        while (current_time_ < 0.f) current_time_ += current_clip_->duration;
     }
 
     if (outgoing_clip_ && outgoing_clip_->duration > 0.f) {
         outgoing_time_ += scaled_dt;
         while (outgoing_time_ >= outgoing_clip_->duration)
             outgoing_time_ -= outgoing_clip_->duration;
-        if (outgoing_time_ < 0.f) outgoing_time_ = 0.f;
+        while (outgoing_time_ < 0.f) outgoing_time_ += outgoing_clip_->duration;
     }
 
     if (blend_duration_ > 0.f && blend_alpha_ < 1.f) {

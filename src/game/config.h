@@ -2,8 +2,8 @@
 #include <stdint.h>
 
 struct Config {
-  static constexpr int MAP_WIDTH  = 1024;
-  static constexpr int MAP_HEIGHT = 1024;
+  static constexpr int MAP_WIDTH  = 1536;
+  static constexpr int MAP_HEIGHT = 1536;
 
   static constexpr float DEFAULT_MAP_SCALE = 1.0f;
 

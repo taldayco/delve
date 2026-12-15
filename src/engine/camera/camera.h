@@ -31,7 +31,7 @@ struct CameraState {
   float base_frustum_half_w = 64.0f;
   float base_frustum_half_h = 64.0f;
 
-  float near_plane = -280.0f;
+  float near_plane = -400.0f;
   float far_plane  =    8.0f;
 };
 

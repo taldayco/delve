@@ -6,6 +6,11 @@ void InputSystem::init() {
   bind(SDL_SCANCODE_A, Action::MoveLeft);
   bind(SDL_SCANCODE_D, Action::MoveRight);
   bind(SDL_SCANCODE_E, Action::Interact);
+  bind(SDL_SCANCODE_F, Action::Interact);
+  bind(SDL_SCANCODE_1, Action::AttackSlash);
+  bind(SDL_SCANCODE_2, Action::AttackOverhead);
+  bind(SDL_SCANCODE_3, Action::AttackStab);
+  bind(SDL_SCANCODE_LSHIFT, Action::Block);
   bind(SDL_SCANCODE_Q, Action::Cancel);
   bind(SDL_SCANCODE_ESCAPE, Action::Pause);
   bind(SDL_SCANCODE_EQUALS, Action::ZoomIn);
@@ -23,6 +28,7 @@ void InputSystem::begin_frame() {
   }
   current.mouse_left_pressed = false;
   current.mouse_right_pressed = false;
+  current.wheel_y = 0.0f;
 }
 
 void InputSystem::handle_event(const SDL_Event &event) {
@@ -50,6 +56,8 @@ void InputSystem::handle_event(const SDL_Event &event) {
   case SDL_EVENT_MOUSE_MOTION:
     current.mouse_x = event.motion.x;
     current.mouse_y = event.motion.y;
+    current.mouse_window_id = event.motion.windowID;
+    current.mouse_seen = true;
     break;
   case SDL_EVENT_MOUSE_BUTTON_DOWN:
     if (event.button.button == SDL_BUTTON_LEFT) {
@@ -59,6 +67,9 @@ void InputSystem::handle_event(const SDL_Event &event) {
       current.mouse_right_pressed = true;
       current.mouse_right_held = true;
     }
+    break;
+  case SDL_EVENT_MOUSE_WHEEL:
+    current.wheel_y += event.wheel.y;
     break;
   case SDL_EVENT_MOUSE_BUTTON_UP:
     if (event.button.button == SDL_BUTTON_LEFT)

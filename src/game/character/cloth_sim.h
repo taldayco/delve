@@ -15,6 +15,7 @@ struct ClothTopology {
     int                  rows = 0;
     bool                 wrap = false;
     std::vector<uint8_t> pinned;
+    std::vector<float>   follow;
 };
 
 struct ClothStepParams {

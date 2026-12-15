@@ -17,6 +17,8 @@ struct BasaltVertex {
 struct GpuLavaVertex {
   float pos_x, pos_y, pos_z;
   float time_offset;
+  float wall;
+  float cell_x, cell_y;
 };
 
 struct ContourVertex {

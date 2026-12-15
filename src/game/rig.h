@@ -3,6 +3,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <cstdint>
 #include "render/skeletal_animation.h"
+#include "combat/combat.h"
 #include <vector>
 #include <string>
 #include <algorithm>
@@ -113,6 +114,11 @@ struct RigState {
 
     float ground_rate = 0.0f;
 
+    float move_heading = 0.0f;   // where the legs point; the torso twists from here to the aim
+    bool  backpedal    = false;  // legs point away from travel, walk cycle plays in reverse
+    float body_twist      = 0.0f;
+    float body_twist_rate = 0.0f;
+
     float foot_ik[2]      = {0.0f, 0.0f};
     float foot_ik_rate[2] = {0.0f, 0.0f};
     float pelvis_ik       = 0.0f;
@@ -133,6 +139,50 @@ struct AnimationConfig {
     float directional_speed_scale = DIRECTIONAL_SPEED_SCALE;
 };
 
+// Where the player is aiming on the ground, from the mouse.
+struct AimInput {
+    float x = 0.0f, y = 0.0f;
+    bool  valid = false;
+};
+
+// The weapon when it is lying in the world rather than in the player's hands.
+struct WeaponPickup {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float yaw = 0.0f;
+    bool  on_ground = false;
+};
+
+// Something the weapon can hit. Sits on an entity with a Transform (its feet).
+struct CombatTarget {
+    float radius = 0.6f;         // world units
+    float height = 3.8f;
+    float max_health = 100.0f;
+    float health = 100.0f;
+    int   last_hit_serial = -1;  // attack that last hit it; one hit per swing
+    int   hits = 0;
+    float last_damage = 0.0f;
+    float flash = 0.0f;          // 1 right after a hit, fades
+    float down_time = 0.0f;      // > 0 while knocked over, counts down to getting back up
+    float yaw = 0.0f;
+    float tilt_x = 0.0f, tilt_y = 0.0f;           // lean (radians) toward world x / y
+    float tilt_rate_x = 0.0f, tilt_rate_y = 0.0f;
+    float fall_x = 1.0f, fall_y = 0.0f;           // direction it was knocked over
+    int   prop = -1;             // renderer prop that draws it
+
+    // A sparring target also carries a CombatState and swings back.
+    bool  spars = false;
+    float facing = 0.0f;         // where it points its weapon
+    float attack_timer = 1.5f;   // seconds until it next attacks
+    int   next_attack = 0;
+    int   struck_serial = -1;    // its own attack that has already been resolved
+    int   weapon_prop = -1, arm_prop = -1;
+};
+
+// Props that draw the player's health and stamina over their head.
+struct CombatHud {
+    int health = -1, health_back = -1, stamina = -1, stamina_back = -1;
+};
+
 struct LookAtTarget {
     glm::vec3 position{0.0f};
     float weight = 0.0f;
@@ -147,6 +197,13 @@ struct BoneMap {
     int l_upper_arm = -1, l_lower_arm = -1, l_hand = -1;
     int r_upper_arm = -1, r_lower_arm = -1, r_hand = -1;
     int l_shoulder = -1, r_shoulder = -1;
+    // [thumb, index, middle, ring, pinky][joint 1..4]; the last joint is the fingertip
+    int l_finger[5][4], r_finger[5][4];
+
+    BoneMap() {
+        for (int f = 0; f < 5; ++f)
+            for (int j = 0; j < 4; ++j) l_finger[f][j] = r_finger[f][j] = -1;
+    }
 
     static BoneMap build_from_skeleton(const GltfSkeleton &skel) {
         BoneMap m;
@@ -172,6 +229,18 @@ struct BoneMap {
             std::string name = lower(skel.bones[i].name);
             size_t colon = name.rfind(':');
             if (colon != std::string::npos) name = name.substr(colon + 1);
+
+            static const char *finger_names[5] = {"thumb", "index", "middle", "ring", "pinky"};
+            bool is_finger = false;
+            for (int f = 0; f < 5 && !is_finger; ++f) {
+                if (!has(name, finger_names[f])) continue;
+                is_finger = true;
+                char digit = name.empty() ? '0' : name.back();
+                if (digit < '1' || digit > '4') break;
+                if (is_left(name))       m.l_finger[f][digit - '1'] = i;
+                else if (is_right(name)) m.r_finger[f][digit - '1'] = i;
+            }
+            if (is_finger) continue;
 
             if (has(name, "hips") || has(name, "pelvis")) {
                 m.hips = i;

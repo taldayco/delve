@@ -10,6 +10,8 @@
 #include "terrain/map_util.h"
 #include "terrain/hex.h"
 #include "ui/imgui_ui.h"
+#include "character/weapon_builder.h"
+#include "combat/combat.h"
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <fstream>
@@ -17,6 +19,7 @@
 #include <glm/gtc/constants.hpp>
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 using json = nlohmann::json;
 
@@ -37,7 +40,10 @@ static json params_to_json(const ElevationParams &elev,
     {"composition", {
       {"void_chance",    comp.void_chance},
       {"terrace_levels", comp.terrace_levels},
-      {"min_region_size",comp.min_region_size}
+      {"min_region_size",comp.min_region_size},
+      {"shape_roughness",comp.shape_roughness},
+      {"shape_fill",     comp.shape_fill},
+      {"shape_seed",     comp.shape_seed}
     }},
     {"terrain", {
       {"current_palette",ts.current_palette},
@@ -151,6 +157,9 @@ static void json_to_params(const json &j, ElevationParams &elev,
   comp.void_chance     = c.value("void_chance",     comp.void_chance);
   comp.terrace_levels  = c.value("terrace_levels",  comp.terrace_levels);
   comp.min_region_size = c.value("min_region_size", comp.min_region_size);
+  comp.shape_roughness = c.value("shape_roughness", comp.shape_roughness);
+  comp.shape_fill      = c.value("shape_fill",      comp.shape_fill);
+  comp.shape_seed      = c.value("shape_seed",      comp.shape_seed);
 
   const json t = j.value("terrain", json::object());
   ts.current_palette = t.value("current_palette", ts.current_palette);
@@ -185,9 +194,15 @@ void TopoGame::on_init(GpuContext &gpu, flecs::world &ecs) {
   camera.max_y = Config::MAP_HEIGHT_UNITS;
   camera.base_frustum_half_w = half;
   camera.base_frustum_half_h = half;
+  if (const char *z = SDL_getenv("DELVE_ZOOM")) {   // debug: start (and allow) a closer view
+    camera.max_zoom = std::max(camera.max_zoom, (float)atof(z));
+    camera.zoom = camera.target_zoom = (float)atof(z);
+  }
 
+  // Events arrive before each tick, so one-shot flags (pressed, wheel) are cleared after
+  // every system has had a chance to read them, not before.
   ecs.system("InputBeginFrame")
-      .kind(flecs::PreUpdate)
+      .kind(flecs::PostFrame)
       .run([this](flecs::iter &) { input.begin_frame(); });
 
   ecs.system("CameraUpdate")
@@ -226,6 +241,7 @@ void TopoGame::on_init(GpuContext &gpu, flecs::world &ecs) {
         }
 
         camera_system.update(camera, dt);
+        update_player_controls(ecs);
       });
 
   player_entity = ecs.entity("player")
@@ -238,9 +254,95 @@ void TopoGame::on_init(GpuContext &gpu, flecs::world &ecs) {
       .set<LegState>({})
       .set<RigState>({})
       .set<LookAtTarget>({})
+      .set<CombatState>({})
+      .set<AimInput>({})
+      .set<WeaponPickup>({})
+      .set<CombatHud>({})
       .set<SkinnedPose>({});
 
+  // practice targets for the sword; placed when the player spawns
+  for (int i = 0; i < 3; ++i) {
+    CombatTarget ct;
+    const float scale = AnimationConfig::CHARACTER_SCALE;
+    ct.radius = 0.27f * scale;
+    ct.height = 1.80f * scale;
+    ct.spars = i == 0;   // the first one fights back
+    flecs::entity e = ecs.entity().set<Transform>({}).set<CombatTarget>(ct);
+    if (ct.spars) e.set<CombatState>({});
+    training_dummies.push_back(e);
+  }
+
   register_hybrid_systems(ecs, input, skinned_renderer, player_entity);
+}
+
+// Mouse aim, weapon pickup and attack inputs. Runs once per tick before the animation
+// systems.
+void TopoGame::update_player_controls(flecs::world &ecs) {
+  if (!player_entity.is_alive()) return;
+  const auto *t = player_entity.get<Transform>();
+  auto *aim     = player_entity.get_mut<AimInput>();
+  auto *combat  = player_entity.get_mut<CombatState>();
+  auto *pickup  = player_entity.get_mut<WeaponPickup>();
+  if (!t || !aim || !combat || !pickup) return;
+
+  auto &in = input.state();
+  const bool ui_has_mouse = ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse;
+
+  // cursor -> point on the ground plane at the player's height
+  SDL_Window *win = in.mouse_seen ? SDL_GetWindowFromID(in.mouse_window_id) : nullptr;
+  int win_w = 0, win_h = 0;
+  if (win) SDL_GetWindowSize(win, &win_w, &win_h);
+  if (win && win == gpu_ctx_window && win_w > 0 && win_h > 0) {
+    float hw = camera.base_frustum_half_w / camera.zoom;
+    float hh = camera.base_frustum_half_h / camera.zoom;
+    float aspect = (float)win_w / (float)win_h;
+    if (aspect > 1.0f) hw = hh * aspect; else hh = hw / aspect;
+    float iso_x = (camera.world_x - camera.world_y) * Config::ISO_TW + (in.mouse_x / win_w * 2.0f - 1.0f) * hw;
+    float iso_y = (camera.world_x + camera.world_y) * Config::ISO_TH - camera.follow_z * Config::ISO_HS
+                + (in.mouse_y / win_h * 2.0f - 1.0f) * hh;
+    float diff = iso_x / Config::ISO_TW;                                // x - y
+    float sum  = (iso_y + Config::ISO_HS * t->z) / Config::ISO_TH;      // x + y
+    aim->x = (sum + diff) * 0.5f;
+    aim->y = (sum - diff) * 0.5f;
+    aim->valid = true;
+  }
+
+  if (SDL_getenv("DELVE_AIM_AT_SPAR")) {   // debug: aim at the sparring dummy without a mouse
+    for (flecs::entity e : training_dummies) {
+      const auto *ct = e.get<CombatTarget>();
+      const auto *tr = e.get<Transform>();
+      if (ct && tr && ct->spars) { aim->x = tr->x; aim->y = tr->y; aim->valid = true; }
+    }
+  }
+
+  if (in.pressed[(int)Action::Interact]) {
+    float dx = pickup->x - t->x, dy = pickup->y - t->y;
+    if (!combat->armed && pickup->on_ground && dx * dx + dy * dy < 2.2f * 2.2f) {
+      combat->armed = true;
+      pickup->on_ground = false;
+    } else if (combat->armed && combat->phase == CombatPhase::Idle) {
+      combat->armed = false;
+      pickup->on_ground = true;
+      pickup->x = t->x + cosf(t->facing) * 1.2f;
+      pickup->y = t->y + sinf(t->facing) * 1.2f;
+      pickup->yaw = t->facing + 0.5f;
+      const auto *md = ecs.get<MapData>();
+      pickup->z = md ? ground_height(*md, pickup->x, pickup->y) : t->z;
+    }
+  }
+
+  combat_set_block(*combat, in.held[(int)Action::Block] ||
+                                (win && win == gpu_ctx_window && !ui_has_mouse && in.mouse_right_held));
+
+  if (combat->armed && !combat->frozen) {
+    const bool on_map = win && win == gpu_ctx_window && !ui_has_mouse;
+    if ((on_map && in.mouse_left_pressed) || in.pressed[(int)Action::AttackSlash])
+      combat_request_attack(*combat, AttackType::Slash);
+    if ((on_map && in.wheel_y < 0.0f) || in.pressed[(int)Action::AttackOverhead])
+      combat_request_attack(*combat, AttackType::Overhead);
+    if ((on_map && in.wheel_y > 0.0f) || in.pressed[(int)Action::AttackStab])
+      combat_request_attack(*combat, AttackType::Stab);
+  }
 }
 
 void TopoGame::on_event(const SDL_Event &event, flecs::world &ecs) {
@@ -353,6 +455,70 @@ void TopoGame::on_pre_frame_game(GpuContext &gpu, flecs::world &ecs) {
         camera.world_x = camera.follow_x = wx;
         camera.world_y = camera.follow_y = wy;
         camera.follow_z_snap = true;
+
+        if (player_entity.is_alive()) {
+          // drop the test greatsword on the nearest column in front of the player
+          // (toward the camera), so it is in view at spawn
+          WeaponPickup pickup;
+          pickup.on_ground = true;
+          pickup.x = wx; pickup.y = wy; pickup.z = col.height;
+          pickup.yaw = 0.6f;
+          const float tries[][2] = {{1.5f, 1.5f}, {2.0f, 0.6f}, {0.6f, 2.0f}, {2.4f, 2.4f},
+                                    {1.5f, -0.5f}, {-0.5f, 1.5f}, {-1.5f, -1.5f}};
+          for (auto &o : tries) {
+            if (const HexColumn *c = column_at(*md, wx + o[0], wy + o[1])) {
+              pickup.x = wx + o[0]; pickup.y = wy + o[1]; pickup.z = c->height;
+              break;
+            }
+          }
+          player_entity.set<WeaponPickup>(pickup);
+
+          // stand the practice dummies in an arc on the camera side of the player
+          const float spots[][2] = {{5.0f, -1.0f}, {-1.0f, 5.0f}, {-4.2f, -4.2f}, {6.5f, 4.0f}, {4.0f, 6.5f},
+                                    {-3.6f, -3.6f}, {-5.0f, 0.5f}, {0.5f, -5.0f}, {5.0f, -3.0f}, {-3.0f, 5.0f}};
+          size_t next_spot = 0;
+          for (flecs::entity e : training_dummies) {
+            auto *tr = e.get_mut<Transform>();
+            auto *ct = e.get_mut<CombatTarget>();
+            if (!tr || !ct) continue;
+            CombatTarget fresh;
+            fresh.prop = ct->prop; fresh.radius = ct->radius; fresh.height = ct->height;
+            fresh.spars = ct->spars; fresh.weapon_prop = ct->weapon_prop; fresh.arm_prop = ct->arm_prop;
+            *ct = fresh;
+            if (ct->spars) e.set<CombatState>({});
+            for (; next_spot < sizeof(spots) / sizeof(spots[0]); ++next_spot) {
+              float px = wx + spots[next_spot][0], py = wy + spots[next_spot][1];
+              if (const HexColumn *c = column_at(*md, px, py)) {
+                tr->x = px; tr->y = py; tr->z = c->height;
+                ct->facing = atan2f(wy - py, wx - px);
+                ct->yaw = ct->facing + glm::half_pi<float>();
+                ++next_spot;
+                break;
+              }
+            }
+          }
+
+          CombatState combat;
+          if (const char *dbg = SDL_getenv("DELVE_COMBAT_POSE")) {
+            debug_start_armed = true;
+            std::string spec(dbg);
+            if (spec != "guard" && spec != "live") {
+              combat.frozen = true;
+              combat.attack = spec.rfind("overhead", 0) == 0 ? AttackType::Overhead
+                            : spec.rfind("stab", 0) == 0     ? AttackType::Stab : AttackType::Slash;
+              combat.phase  = spec.find(":windup") != std::string::npos   ? CombatPhase::Windup
+                            : spec.find(":recovery") != std::string::npos ? CombatPhase::Recovery
+                                                                          : CombatPhase::Release;
+              size_t last = spec.rfind(':');
+              combat.phase_duration = 1.0f;
+              combat.phase_time = last != std::string::npos ? (float)atof(spec.c_str() + last + 1) : 0.5f;
+              combat.from = combat.phase == CombatPhase::Recovery
+                                ? combat_release_pose(combat.attack, 1.0f, false) : combat_guard_pose(0.0f);
+            }
+          }
+          if (debug_start_armed) { combat.armed = true; pickup.on_ground = false; player_entity.set<WeaponPickup>(pickup); }
+          player_entity.set<CombatState>(combat);
+        }
         player_spawned = true;
       }
     }
@@ -377,6 +543,7 @@ void TopoGame::on_pre_frame_game(GpuContext &gpu, flecs::world &ecs) {
 }
 
 void TopoGame::on_render_game(GpuContext &gpu, FrameContext &frame, flecs::world &ecs) {
+  gpu_ctx_window = gpu.game_window;
   if (!terrain_renderer.is_initialized()) {
     terrain_renderer.init(gpu.device, gpu.game_window, asset_manager);
     terrain_renderer.instanced_terrain = &instanced_terrain;
@@ -404,6 +571,29 @@ void TopoGame::on_render_game(GpuContext &gpu, FrameContext &frame, flecs::world
 
     skinned_renderer.init(gpu.device, gpu.game_window, &asset_manager,
                           terrain_renderer.get_depth_format());
+    {
+      PropMesh sword = build_greatsword(greatsword_def().length);
+      skinned_renderer.add_prop(sword.vertices, sword.indices);   // prop 0
+      PropMesh dummy = build_training_dummy();
+      PropMesh beam = build_beam();
+      for (flecs::entity e : training_dummies) {
+        auto *ct = e.get_mut<CombatTarget>();
+        if (!ct) continue;
+        ct->prop = skinned_renderer.add_prop(dummy.vertices, dummy.indices);
+        if (ct->spars) {
+          ct->weapon_prop = skinned_renderer.add_prop(sword.vertices, sword.indices);
+          ct->arm_prop = skinned_renderer.add_prop(beam.vertices, beam.indices);
+        }
+      }
+      if (auto *hud = player_entity.get_mut<CombatHud>()) {
+        PropMesh back = build_bar(glm::vec3(0.02f, 0.02f, 0.025f));
+        PropMesh red = build_bar(glm::vec3(0.85f, 0.10f, 0.08f)), gold = build_bar(glm::vec3(0.95f, 0.72f, 0.12f));
+        hud->health_back = skinned_renderer.add_prop(back.vertices, back.indices);
+        hud->health = skinned_renderer.add_prop(red.vertices, red.indices);
+        hud->stamina_back = skinned_renderer.add_prop(back.vertices, back.indices);
+        hud->stamina = skinned_renderer.add_prop(gold.vertices, gold.indices);
+      }
+    }
 
     rc.init(gpu.device, SHADER_DIR);
   }
@@ -509,6 +699,12 @@ void TopoGame::on_render_game(GpuContext &gpu, FrameContext &frame, flecs::world
       float interval = 1.0f / comp_snap.terrace_levels;
       extract_contours(cd->heightmap, Config::MAP_WIDTH, Config::MAP_HEIGHT,
                        interval, cd->contour_lines, cd->band_map);
+      if (!md->land_mask.empty()) {
+        // contour lines only belong on the landmass
+        std::erase_if(cd->contour_lines, [&](const Line &l) {
+          return !md->in_land((int)((l.x1 + l.x2) * 0.5f), (int)((l.y1 + l.y2) * 0.5f));
+        });
+      }
       simplify_contours(cd->contour_lines, 0.5f);
       if (should_abort()) { async_terrain.is_generating = false; return; }
 
@@ -548,9 +744,10 @@ void TopoGame::on_render_game(GpuContext &gpu, FrameContext &frame, flecs::world
   if (map_data) {
     const float inv = 1.0f / Config::HEX_SIZE;
     for (const auto &lava : map_data->lava_bodies) {
+      if (lava.mesh.indices.empty()) continue;
       float cx = (lava.min_x + lava.max_x) * 0.5f * inv;
       float cy = (lava.min_y + lava.max_y) * 0.5f * inv;
-      float area_units = (float)lava.pixels.size() / (Config::HEX_SIZE * Config::HEX_SIZE);
+      float area_units = (float)lava.pixel_count / (Config::HEX_SIZE * Config::HEX_SIZE);
       float radius = std::clamp(std::sqrt(area_units) * 1.5f, 6.0f, 16.0f);
       GpuPointLight pl;
       pl.pos_x     = cx;
@@ -741,6 +938,15 @@ void TopoGame::render_ui(flecs::world &ecs, bool game_window_open) {
   ts->need_regenerate |= ImGui::IsItemDeactivatedAfterEdit();
 
   ImGui::Separator();
+  ImGui::Text("Level Shape");
+  ImGui::SliderFloat("Shape Roughness", &comp->shape_roughness, 0.0f, 1.0f);
+  ts->need_regenerate |= ImGui::IsItemDeactivatedAfterEdit();
+  ImGui::SliderFloat("Shape Size", &comp->shape_fill, 0.2f, 1.0f);
+  ts->need_regenerate |= ImGui::IsItemDeactivatedAfterEdit();
+  ImGui::SliderInt("Shape Seed", &comp->shape_seed, 0, 999);
+  ts->need_regenerate |= ImGui::IsItemDeactivatedAfterEdit();
+
+  ImGui::Separator();
   ImGui::Text("Contour Lines");
   ImGui::Text("Interval: %.4f (from %d terrace levels)",
               1.0f / comp->terrace_levels, comp->terrace_levels);
@@ -809,6 +1015,53 @@ void TopoGame::render_ui(flecs::world &ecs, bool game_window_open) {
   else if (save_status_timer < -1) { ImGui::SameLine(); ImGui::Text("Loaded!"); save_status_timer++; }
 
   ImGui::Separator();
+  if (ImGui::CollapsingHeader("Combat", ImGuiTreeNodeFlags_DefaultOpen)) {
+    auto *combat = player_entity.is_alive() ? player_entity.get_mut<CombatState>() : nullptr;
+    auto *pickup = player_entity.is_alive() ? player_entity.get_mut<WeaponPickup>() : nullptr;
+    if (combat && pickup) {
+      static const char *phase_names[]  = {"Idle", "Windup", "Release", "Recovery", "Block", "HitStun"};
+      static const char *kind_names[]   = {"", "combo", "riposte", "counter"};
+      static const char *defense_names[] = {"hit", "blocked", "countered", "disarmed"};
+      static const char *attack_names[] = {"Slash", "Overhead", "Stab"};
+      ImGui::TextWrapped("F: pick up / drop.  Left mouse button or 1: slash.  Wheel down or 2: overhead.  "
+                         "Wheel up or 3: stab.  Hold right mouse button or Left Shift: block.  Mouse aims, WASD moves.  "
+                         "Attack right after a block for a riposte; press the matching attack just "
+                         "before the blow lands for a counter.");
+      ImGui::Text("Health %3.0f   Stamina %3.0f", combat->health, combat->stamina);
+      ImGui::Text("Blocks %d  ripostes %d  counters %d  hits taken %d  (last: %s)", combat->blocks,
+                  combat->ripostes, combat->counters, combat->hits_taken, defense_names[(int)combat->last_defense]);
+      bool armed = combat->armed;
+      if (ImGui::Checkbox("Armed", &armed)) {
+        combat->armed = armed;
+        pickup->on_ground = !armed;
+      }
+      ImGui::Text("State: %s %s %s  combo %d", combat->armed ? attack_names[(int)combat->attack] : "-",
+                  phase_names[(int)combat->phase],
+                  combat->phase == CombatPhase::Windup ? kind_names[(int)combat->kind] : "", combat->combo);
+      int idx = 0;
+      for (flecs::entity e : training_dummies) {
+        if (const auto *ct = e.get<CombatTarget>())
+          ImGui::Text("Dummy %d: %3.0f / %3.0f  hits %d  last %.0f%s", ++idx, ct->health, ct->max_health,
+                      ct->hits, ct->last_damage, ct->down_time > 0.0f ? "  (down)" : "");
+      }
+      ImGui::Checkbox("Freeze pose", &combat->frozen);
+      if (combat->frozen) {
+        int attack = (int)combat->attack, phase = (int)combat->phase;
+        ImGui::Combo("Attack", &attack, attack_names, 3);
+        ImGui::Combo("Phase", &phase, phase_names, 6);
+        float u = combat_phase_progress(*combat);
+        ImGui::SliderFloat("Progress", &u, 0.0f, 1.0f);
+        combat->attack = (AttackType)attack;
+        combat->phase = (CombatPhase)phase;
+        combat->phase_duration = 1.0f;
+        combat->phase_time = u;
+        combat->from = phase == (int)CombatPhase::Recovery
+                           ? combat_release_pose(combat->attack, 1.0f, combat->mirrored)
+                           : combat_guard_pose(combat->idle_time);
+      }
+    }
+  }
+
   if (ImGui::CollapsingHeader("Character", ImGuiTreeNodeFlags_DefaultOpen)) {
     CharacterParams &c = character_params;
     bool changed = false;

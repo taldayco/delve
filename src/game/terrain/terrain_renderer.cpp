@@ -139,9 +139,11 @@ SDL_GPUGraphicsPipeline *TerrainRenderer::make_lava_pipeline(
   vbuf_desc.pitch      = sizeof(GpuLavaVertex);
   vbuf_desc.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
 
-  SDL_GPUVertexAttribute attrs[2] = {};
+  SDL_GPUVertexAttribute attrs[4] = {};
   attrs[0] = { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, (Uint32)offsetof(GpuLavaVertex, pos_x)       };
   attrs[1] = { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,  (Uint32)offsetof(GpuLavaVertex, time_offset) };
+  attrs[2] = { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,  (Uint32)offsetof(GpuLavaVertex, wall)        };
+  attrs[3] = { 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, (Uint32)offsetof(GpuLavaVertex, cell_x)      };
 
   SDL_GPUColorTargetDescription color_desc = {};
   color_desc.format = swapchain_format;
@@ -152,7 +154,7 @@ SDL_GPUGraphicsPipeline *TerrainRenderer::make_lava_pipeline(
   pi.vertex_input_state.vertex_buffer_descriptions = &vbuf_desc;
   pi.vertex_input_state.num_vertex_buffers         = 1;
   pi.vertex_input_state.vertex_attributes          = attrs;
-  pi.vertex_input_state.num_vertex_attributes      = 2;
+  pi.vertex_input_state.num_vertex_attributes      = 4;
   pi.primitive_type  = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
   pi.target_info.color_target_descriptions         = &color_desc;
   pi.target_info.num_color_targets                 = 1;
@@ -293,7 +295,9 @@ SDL_GPUGraphicsPipeline *TerrainRenderer::make_capture_pipeline(
       vbuf_desc.pitch = sizeof(GpuLavaVertex);
       attrs[0] = { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, (Uint32)offsetof(GpuLavaVertex, pos_x)       };
       attrs[1] = { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,  (Uint32)offsetof(GpuLavaVertex, time_offset) };
-      num_attrs = 2;
+      attrs[2] = { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,  (Uint32)offsetof(GpuLavaVertex, wall)        };
+      attrs[3] = { 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, (Uint32)offsetof(GpuLavaVertex, cell_x)      };
+      num_attrs = 4;
       depth_compare = SDL_GPU_COMPAREOP_LESS;
       break;
   }

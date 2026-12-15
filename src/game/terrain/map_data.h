@@ -24,6 +24,13 @@ struct MapData {
   std::vector<uint8_t> liquid_mask;
   std::vector<float> basalt_height;
 
+  // The level's outline: 1 where the terrain exists. Empty means "everywhere".
+  std::vector<uint8_t> land_mask;
+  bool in_land(int x, int y) const {
+    if (x < 0 || y < 0 || x >= width || y >= height) return false;
+    return land_mask.empty() || land_mask[(size_t)y * width + x] != 0;
+  }
+
   std::vector<HexColumn> columns;
   std::vector<int32_t> column_lookup;
   int lookup_q0 = 0, lookup_r0 = 0, lookup_qn = 0, lookup_rn = 0;
@@ -45,6 +52,7 @@ struct MapData {
     final_elevation.resize(n);
     liquid_mask.resize(n);
     basalt_height.resize(n);
+    land_mask.clear();
     terrain_map.assign(n, 0);
     columns.clear();
     column_lookup.clear();

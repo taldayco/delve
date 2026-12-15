@@ -31,6 +31,7 @@ void ClothSim::init(const ClothTopology &topology, const std::vector<glm::vec3> 
     pin_prev_.clear();
 
     const size_t count = (size_t)topo_.cols * (size_t)topo_.rows;
+    if (topo_.follow.size() != count) topo_.follow.clear();
     if (count == 0 || rest.size() != count || topo_.pinned.size() != count) {
         topo_ = {};
         return;
@@ -118,6 +119,8 @@ void ClothSim::step(float dt, const std::vector<glm::vec3> &targets,
             if (speed > max_move) v *= max_move / speed;
             prev_[i] = x_[i];
             x_[i] += v + params.gravity * (h * h);
+            if (!topo_.follow.empty() && topo_.follow[i] > 0.0f)
+                x_[i] += (targets[i] - x_[i]) * std::min(topo_.follow[i], 1.0f);
         }
 
         for (int it = 0; it < params.iterations; ++it) {

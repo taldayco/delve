@@ -103,19 +103,21 @@ DELVE_TEST(character_build_provides_cloth_and_colliders) {
     CharacterParams p;
     CharacterBuild b = build_character(asset.skeleton, p);
     EXPECT_TRUE(b.ok);
-    EXPECT_EQ(b.cloth.size(), (size_t)3);
+    EXPECT_EQ(b.cloth.size(), (size_t)4);
     EXPECT_TRUE(b.colliders.size() >= 8);
     for (const ClothPatch &patch : b.cloth) {
         EXPECT_EQ(patch.vertices.size(), (size_t)(patch.cols * patch.rows));
         EXPECT_EQ(patch.pinned.size(), patch.vertices.size());
         int pinned = 0;
         for (uint8_t f : patch.pinned) pinned += f;
-        EXPECT_TRUE(pinned >= patch.cols);
+        EXPECT_TRUE(pinned >= 4);
+        EXPECT_TRUE(patch.follow.empty() || patch.follow.size() == patch.vertices.size());
         for (uint32_t idx : patch.indices) EXPECT_TRUE(idx < patch.vertices.size());
     }
 
     p.cloak_length = 0.0f;
     p.tunic_length = 0.0f;
+    p.hood = false;
     EXPECT_TRUE(build_character(asset.skeleton, p).cloth.empty());
     return true;
 }

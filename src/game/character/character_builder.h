@@ -48,7 +48,7 @@ struct CharacterParams {
 
     glm::vec3 skin_color   {0.66f, 0.54f, 0.47f};
     glm::vec3 hair_color   {0.12f, 0.10f, 0.09f};
-    glm::vec3 top_color    {0.21f, 0.09f, 0.085f};
+    glm::vec3 top_color    {0.20f, 0.125f, 0.07f};
     glm::vec3 bottom_color {0.17f, 0.15f, 0.14f};
     glm::vec3 shoe_color   {0.16f, 0.11f, 0.08f};
     glm::vec3 belt_color   {0.22f, 0.16f, 0.09f};
@@ -66,6 +66,7 @@ struct ClothPatch {
     bool                       wrap = false;
     std::vector<SkinnedVertex> vertices;
     std::vector<uint8_t>       pinned;
+    std::vector<float>         follow; // optional per-vertex pull toward the skinned shape, 0..1
     std::vector<uint32_t>      indices;
 };
 

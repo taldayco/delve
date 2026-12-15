@@ -14,6 +14,15 @@
 #include <algorithm>
 
 static const AnimationConfig s_anim_cfg{};
+static const WeaponDef s_weapon = greatsword_def();
+static glm::quat world_rotation(const glm::mat4 &m);
+static constexpr int kSwordProp = 0; // the first prop the game registers
+
+static float wrap_angle(float a) {
+    while (a >  glm::pi<float>()) a -= glm::two_pi<float>();
+    while (a < -glm::pi<float>()) a += glm::two_pi<float>();
+    return a;
+}
 
 static void player_movement(flecs::world &ecs, InputSystem &input,
                             flecs::entity player) {
@@ -30,6 +39,11 @@ static void player_movement(flecs::world &ecs, InputSystem &input,
     auto &in = input.state();
     float dt = ecs.delta_time();
 
+    auto *combat = player.get_mut<CombatState>();
+    if (combat) combat_tick(*combat, s_weapon, dt);
+    float move_scale = combat ? combat_move_scale(*combat, s_weapon) : 1.0f;
+    if (anim->backpedal) move_scale *= 0.75f;
+
     float raw_x = 0.0f, raw_y = 0.0f;
     if (in.held[(int)Action::MoveUp])    raw_y -= 1.0f;
     if (in.held[(int)Action::MoveDown])  raw_y += 1.0f;
@@ -41,8 +55,8 @@ static void player_movement(flecs::world &ecs, InputSystem &input,
 
     static constexpr float COS_ISO = 0.70710678118f;
     static constexpr float SIN_ISO = 0.70710678118f;
-    float desired_x = ( raw_x * COS_ISO + raw_y * SIN_ISO) * gait->move_speed;
-    float desired_y = (-raw_x * SIN_ISO + raw_y * COS_ISO) * gait->move_speed;
+    float desired_x = ( raw_x * COS_ISO + raw_y * SIN_ISO) * gait->move_speed * move_scale;
+    float desired_y = (-raw_x * SIN_ISO + raw_y * COS_ISO) * gait->move_speed * move_scale;
 
     const float smooth_time = 0.1f;
     anim->smooth_velocity.x = smooth_damp(anim->smooth_velocity.x, desired_x,
@@ -57,12 +71,35 @@ static void player_movement(flecs::world &ecs, InputSystem &input,
     t->y += vel->y * dt;
 
     float spd = sqrtf(vel->x * vel->x + vel->y * vel->y);
-    if (spd > 0.001f)
-        t->facing = atan2f(vel->y, vel->x);
+    float move_dir = spd > 0.001f ? atan2f(vel->y, vel->x) : t->facing;
 
-    float turn_delta = t->facing - anim->visual_facing;
-    while (turn_delta >  glm::pi<float>()) turn_delta -= glm::two_pi<float>();
-    while (turn_delta < -glm::pi<float>()) turn_delta += glm::two_pi<float>();
+    // Facing is the aim: it follows the cursor, at a rate capped by the combat state.
+    const auto *aim = player.get<AimInput>();
+    const bool aiming = aim && aim->valid;
+    if (aiming) {
+        float dx = aim->x - t->x, dy = aim->y - t->y;
+        if (dx * dx + dy * dy > 0.04f) {
+            float max_step = (combat ? combat_turn_rate(*combat, s_weapon) : s_weapon.turn_rate[0]) * dt;
+            float delta = wrap_angle(atan2f(dy, dx) - t->facing);
+            t->facing = wrap_angle(t->facing + std::clamp(delta, -max_step, max_step));
+        }
+    } else if (spd > 0.001f) {
+        t->facing = move_dir;
+    }
+
+    // The legs point along the direction of travel (or directly against it when that is
+    // the smaller twist, walking backwards); the torso twists from there to the aim.
+    float heading = t->facing;
+    if (spd > 0.3f) {
+        float rel = fabsf(wrap_angle(move_dir - t->facing));
+        anim->backpedal = rel > glm::radians(anim->backpedal ? 80.0f : 100.0f);
+        heading = wrap_angle(anim->backpedal ? move_dir + glm::pi<float>() : move_dir);
+    } else {
+        anim->backpedal = false;
+    }
+    anim->move_heading = heading;
+
+    float turn_delta = wrap_angle(heading - anim->visual_facing);
 
     anim->turn_delta     = turn_delta;
     anim->turn_magnitude = fabsf(turn_delta);
@@ -80,14 +117,14 @@ static void player_movement(flecs::world &ecs, InputSystem &input,
     float turn_t = std::clamp(anim->turn_urgency, 0.0f, 1.0f);
     float adaptive_smooth = SMOOTH_MIN + (SMOOTH_MAX - SMOOTH_MIN) * turn_t * turn_t;
 
-    anim->visual_facing = smooth_damp_angle(anim->visual_facing, t->facing,
+    anim->visual_facing = smooth_damp_angle(anim->visual_facing, heading,
                                              &anim->visual_facing_rate, adaptive_smooth, dt);
 
     float chest_smooth = (spd > 0.3f) ? 0.22f : 0.06f;
     anim->chest_facing = smooth_damp_angle(anim->chest_facing, anim->visual_facing,
                                             &anim->chest_facing_rate, chest_smooth, dt);
 
-    if (spd <= 0.001f) {
+    if (spd <= 0.001f && !aiming) {
         anim->visual_facing_rate = 0.0f;
         anim->turn_delta     = 0.0f;
         anim->turn_magnitude = 0.0f;
@@ -97,7 +134,11 @@ static void player_movement(flecs::world &ecs, InputSystem &input,
     }
 
     auto *look = player.get_mut<LookAtTarget>();
-    if (look) {
+    if (look && aiming) {
+        look->position = glm::vec3(aim->x, aim->y, t->z);
+        look->active = true;
+        look->weight = std::min(1.0f, look->weight + dt * 4.0f);
+    } else if (look) {
         if (spd > 0.1f) {
             look->position = glm::vec3(t->x + vel->x / spd * 5.0f,
                                        t->y + vel->y / spd * 5.0f,
@@ -168,7 +209,7 @@ static void gait_sync(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
     if (speed > 0.1f && ref_speed > 0.01f) {
         float clip_speed = speed / ref_speed;
         clip_speed = std::clamp(clip_speed, 0.5f, 2.0f);
-        skinned_renderer.set_playback_speed(clip_speed);
+        skinned_renderer.set_playback_speed(anim->backpedal ? -clip_speed : clip_speed);
     } else {
         skinned_renderer.set_playback_speed(1.0f);
     }
@@ -703,6 +744,206 @@ static void apply_foot_ik(flecs::world &ecs, SkinnedRenderer &skinned_renderer,
     }
 }
 
+// Twists the torso from the legs' heading to the aim, and when armed puts both hands on
+// the weapon. The weapon's pose comes from the combat state, not from an animation clip:
+// the arms are solved to reach it. Works in visual space (see apply_foot_ik).
+static bool apply_combat_pose(SkinnedRenderer &skinned_renderer, const Transform &t, RigState &rig,
+                              const CombatState *combat, std::vector<BoneLocalTransform> &locals,
+                              const glm::mat4 &visual_root, float s, float dt, glm::mat4 &weapon_out) {
+    const auto &skel = skinned_renderer.get_skeleton();
+    const BoneMap &bm = skinned_renderer.get_bone_map();
+    const int n = (int)std::min(locals.size(), skel.bones.size());
+
+    WeaponPose pose;
+    float blend = 0.0f;
+    if (combat) {
+        pose  = combat_weapon_pose(*combat);
+        blend = combat->armed_blend;
+    }
+
+    float aim_twist = std::clamp(wrap_angle(t.facing - rig.visual_facing), -1.9f, 1.9f);
+    float twist_target = aim_twist + pose.twist * blend;
+    rig.body_twist = dt > 0.0f ? smooth_damp(rig.body_twist, twist_target, &rig.body_twist_rate, 0.05f, dt)
+                               : twist_target;
+    if (!std::isfinite(rig.body_twist)) { rig.body_twist = 0.0f; rig.body_twist_rate = 0.0f; }
+    const float lean = pose.lean * blend;
+
+    struct Share { int bone; float twist, lean; };
+    const Share spine[] = {{bm.spine, 0.30f, 0.35f}, {bm.spine1, 0.30f, 0.35f},
+                           {bm.chest, 0.30f, 0.30f}, {bm.neck, 0.10f, 0.0f}};
+    for (const Share &sh : spine) {
+        if (sh.bone < 0 || sh.bone >= n) continue;
+        glm::quat q = glm::angleAxis(rig.body_twist * sh.twist, glm::vec3(0.f, 1.f, 0.f))
+                    * glm::angleAxis(lean * sh.lean, glm::vec3(1.f, 0.f, 0.f));
+        additive_rotation(locals[sh.bone], q, 1.0f);
+    }
+
+    const int upper[2] = {bm.l_upper_arm, bm.r_upper_arm};
+    const int lower[2] = {bm.l_lower_arm, bm.r_lower_arm};
+    const int hand[2]  = {bm.l_hand, bm.r_hand};
+    if (blend < 0.01f) return false;
+    for (int i = 0; i < 2; ++i)
+        if (upper[i] < 0 || lower[i] < 0 || hand[i] < 0 || upper[i] >= n || lower[i] >= n || hand[i] >= n)
+            return false;
+
+    constexpr float kFacingOffset = glm::half_pi<float>();
+    const float k = skinned_renderer.character_height() > 0.1f ? skinned_renderer.character_height() / 1.78f : 1.0f;
+    const glm::mat4 aim_frame = glm::translate(glm::mat4(1.f), glm::vec3(t.x, t.y, 0.0f))
+                              * glm::rotate(glm::mat4(1.f), t.facing + kFacingOffset, glm::vec3(0.f, 0.f, 1.f))
+                              * glm::rotate(glm::mat4(1.f), glm::radians(90.0f), glm::vec3(1.f, 0.f, 0.f))
+                              * glm::scale(glm::mat4(1.f), glm::vec3(s));
+    const glm::mat3 aim_rot = glm::mat3(aim_frame) / s;
+
+    glm::vec3 grip = glm::vec3(aim_frame * glm::vec4(pose.grip * k, 1.0f));
+    glm::vec3 dir  = glm::normalize(aim_rot * pose.dir);
+    glm::vec3 edge = glm::normalize(aim_rot * pose.edge);
+
+    BonePalette pal = compute_bone_palette(skel, locals, visual_root);
+    auto global = [&](int b) { return pal.bones[b] * glm::inverse(skel.bones[b].inverse_bind_matrix); };
+
+    auto bind_global = [&](int b) { return glm::inverse(skel.bones[b].inverse_bind_matrix); };
+    auto bind_pos    = [&](int b) { return glm::vec3(bind_global(b)[3]); };
+
+    const float hand_offset = 0.09f * s;
+    glm::vec3 right_error(0.0f);
+    // The pose may ask for a hilt that one arm cannot reach. Early passes only move the
+    // weapon toward where each hand can actually get to; the last pass poses the arms.
+    constexpr int kPasses = 5;
+    for (int iter = 0; iter < kPasses; ++iter)
+    for (int i = 0; i < 2; ++i) {
+        const float side = i == 0 ? 1.0f : -1.0f;           // +X is the character's left
+        const auto &fingers = i == 0 ? bm.l_finger : bm.r_finger;
+        glm::mat4 gu = global(upper[i]), gl = global(lower[i]), gh = global(hand[i]);
+        glm::vec3 shoulder(gu[3]), elbow(gl[3]), wrist(gh[3]);
+        glm::vec3 hold = grip - dir * (side * hand_offset);  // left hand by the pommel
+
+        bool detailed = true;
+        for (int f = 0; f < 5; ++f)
+            for (int j = 0; j < 4; ++j)
+                if (fingers[f][j] < 0 || fingers[f][j] >= n) detailed = false;
+
+        // The hand's own axes in the bind pose: along the fingers, out of the palm, and
+        // along the knuckles (the axis the fingers curl about).
+        glm::vec3 f0(1, 0, 0), pn0(0, -1, 0), a0(0, 0, 1);
+        float thumb_sign = 1.0f, palm_len = 0.10f * s;
+        if (detailed) {
+            glm::vec3 w0 = bind_pos(hand[i]);
+            glm::vec3 across = bind_pos(fingers[1][0]) - bind_pos(fingers[4][0]);
+            f0  = glm::normalize(bind_pos(fingers[2][0]) - w0);
+            pn0 = glm::normalize(glm::cross(f0, across));
+            if (pn0.y > 0.0f) pn0 = -pn0;                    // palms face down in the bind pose
+            a0  = glm::cross(f0, pn0);
+            thumb_sign = glm::dot(a0, across) >= 0.0f ? 1.0f : -1.0f;
+            palm_len = glm::length(glm::vec3(global(fingers[2][0])[3]) - wrist);
+        }
+        const glm::vec3 knuckle_axis = dir * thumb_sign;    // thumbs toward the blade
+
+        const glm::vec3 pole = aim_rot * glm::normalize(glm::vec3(side * 0.55f, -0.80f, -0.25f));
+        auto solve = [&](const glm::vec3 &goal) {
+            TwoBoneIK ik = solve_two_bone_ik(shoulder, elbow, wrist, glm::mix(wrist, goal, blend), pole);
+            // swing the elbow round the shoulder-hand line so it points down and outward
+            glm::vec3 axis = ik.end - shoulder;
+            float axis_len = glm::length(axis);
+            if (axis_len > 1e-4f) {
+                axis /= axis_len;
+                glm::vec3 cur  = (ik.mid - shoulder) - axis * glm::dot(ik.mid - shoulder, axis);
+                glm::vec3 want = pole - axis * glm::dot(pole, axis);
+                if (glm::length(cur) > 1e-4f && glm::length(want) > 1e-4f) {
+                    float ang = atan2f(glm::dot(glm::cross(cur, want), axis), glm::dot(cur, want)) * blend;
+                    glm::quat swivel = glm::angleAxis(ang, axis);
+                    ik.upper_delta = swivel * ik.upper_delta;
+                    ik.mid = shoulder + swivel * (ik.mid - shoulder);
+                }
+            }
+            return ik;
+        };
+
+        glm::vec3 reach = hold - shoulder;
+        float reach_len = glm::length(reach);
+        glm::vec3 wrist_goal = reach_len > 1e-4f ? hold - reach / reach_len * (0.075f * s) : hold;
+        TwoBoneIK ik = solve(wrist_goal);
+
+        // Wrap the hand round the hilt: the hilt lies along the knuckles, the fingers point
+        // across it the way the forearm arrives, and the palm is pressed against it.
+        glm::vec3 fdir(0.0f), pn(0.0f);
+        if (detailed) {
+            const glm::vec3 bias = aim_rot * glm::vec3(-side * 0.6f, 0.3f, 0.0f);
+            for (int pass = 0; pass < 2; ++pass) {
+                glm::vec3 fore = hold - ik.mid;
+                float fore_len = glm::length(fore);
+                if (fore_len > 1e-4f) fore /= fore_len;
+                glm::vec3 v = fore + bias * 0.3f;
+                v -= dir * glm::dot(v, dir);
+                float v_len = glm::length(v);
+                fdir = v_len > 1e-4f ? v / v_len : glm::normalize(glm::cross(dir, aim_rot * glm::vec3(0, 1, 0)));
+                pn   = glm::cross(knuckle_axis, fdir);
+                wrist_goal = hold - fdir * (0.91f * palm_len) - pn * (0.024f * s + 0.07f * palm_len);
+                ik = solve(wrist_goal);
+            }
+        }
+
+        const glm::vec3 miss = ik.end - glm::mix(wrist, wrist_goal, blend);
+        if (iter + 1 < kPasses) {
+            grip += miss;
+            continue;
+        }
+
+        glm::quat qu = world_rotation(gu), ql = world_rotation(gl);
+        locals[upper[i]].rotation = glm::normalize(locals[upper[i]].rotation * glm::inverse(qu) * ik.upper_delta * qu);
+        locals[lower[i]].rotation = glm::normalize(locals[lower[i]].rotation * glm::inverse(ql) * ik.lower_delta * ql);
+
+        if (detailed) {
+            const glm::quat hand_bind = world_rotation(bind_global(hand[i]));
+            glm::quat new_lower = ik.upper_delta * ik.lower_delta * ql;
+            glm::quat hand_now  = new_lower * locals[hand[i]].rotation;
+            glm::mat3 from(f0, pn0, a0), to(fdir, pn, knuckle_axis);
+            glm::quat hand_goal = glm::normalize(glm::quat_cast(to * glm::transpose(from))) * hand_bind;
+            glm::quat hand_final = glm::slerp(glm::normalize(hand_now), hand_goal, blend);
+            locals[hand[i]].rotation = glm::normalize(glm::inverse(new_lower) * hand_final);
+
+            // Fingers: each segment gets a direction in the hand's bind frame; curling is a
+            // turn about the knuckle axis. The thumb comes round the other side of the hilt.
+            static const float curl[3]    = {glm::radians(55.0f), glm::radians(65.0f), glm::radians(58.0f)};
+            static const float tighter[5] = {1.0f, 0.94f, 1.0f, 1.05f, 1.12f};
+            static const glm::vec3 thumb_dirs[3] = {
+                {0.55f, 0.75f, 0.25f}, {0.78f, 0.59f, 0.20f}, {0.97f, -0.10f, 0.0f}};
+            for (int f = 0; f < 5; ++f) {
+                glm::quat parent_goal = hand_bind;
+                float bend = 0.0f;
+                for (int j = 0; j < 3; ++j) {
+                    int b = fingers[f][j], c = fingers[f][j + 1];
+                    glm::quat delta;
+                    if (f == 0) {
+                        glm::vec3 v0 = glm::normalize(bind_pos(c) - bind_pos(b));
+                        glm::vec3 want = glm::normalize(f0 * thumb_dirs[j].x + pn0 * thumb_dirs[j].y +
+                                                        a0 * (thumb_sign * thumb_dirs[j].z));
+                        glm::vec3 ax = glm::cross(v0, want);
+                        float w = 1.0f + glm::dot(v0, want);
+                        delta = w > 1e-4f ? glm::normalize(glm::quat(w, ax.x, ax.y, ax.z))
+                                          : glm::angleAxis(glm::pi<float>(), a0);
+                    } else {
+                        bend += curl[j] * tighter[f];
+                        delta = glm::angleAxis(bend, a0);
+                    }
+                    glm::quat goal = delta * world_rotation(bind_global(b));
+                    glm::quat local_goal = glm::normalize(glm::inverse(parent_goal) * goal);
+                    locals[b].rotation = glm::normalize(glm::slerp(locals[b].rotation, local_goal, blend));
+                    parent_goal = goal;
+                }
+            }
+        }
+
+        if (i == 1) right_error = miss;
+    }
+
+    // keep the weapon in the hand even where the arm could not reach the ideal pose
+    grip += right_error;
+    glm::vec3 flat = glm::normalize(glm::cross(edge, dir));
+    weapon_out = glm::mat4(glm::vec4(edge * s, 0.0f), glm::vec4(dir * s, 0.0f),
+                           glm::vec4(flat * s, 0.0f), glm::vec4(grip, 1.0f));
+    return true;
+}
+
 static void bone_palette(flecs::world &ecs, SkinnedRenderer &skinned_renderer, flecs::entity player) {
     if (!player.is_alive()) return;
 
@@ -744,6 +985,45 @@ static void bone_palette(flecs::world &ecs, SkinnedRenderer &skinned_renderer, f
                           * glm::rotate(glm::mat4(1.f), glm::radians(90.0f), glm::vec3(1.f, 0.f, 0.f))
                           * glm::scale(glm::mat4(1.f), glm::vec3(s));
 
+    const auto *combat = player.get<CombatState>();
+    const auto *pickup = player.get<WeaponPickup>();
+    glm::mat4 weapon(1.0f);
+    bool held = apply_combat_pose(skinned_renderer, *t, *anim, combat, locals, visual_root, s,
+                                  ecs.delta_time(), weapon);
+    if (held && combat && combat->armed) {
+        const bool parried = combat->last_defense != DefenseResult::Hit;
+        skinned_renderer.set_prop_pose(kSwordProp, weapon, root[3].z, true, parried ? combat->impact * 0.8f : 0.0f);
+    } else if (pickup && pickup->on_ground) {
+        glm::mat4 lying = glm::translate(glm::mat4(1.f), glm::vec3(pickup->x, pickup->y, 0.03f * s))
+                        * glm::rotate(glm::mat4(1.f), pickup->yaw, glm::vec3(0.f, 0.f, 1.f))
+                        * glm::scale(glm::mat4(1.f), glm::vec3(s));
+        skinned_renderer.set_prop_pose(kSwordProp, lying, pickup->z, true);
+    } else {
+        skinned_renderer.set_prop_pose(kSwordProp, glm::mat4(1.0f), 0.0f, false);
+    }
+
+    // health and stamina over the head, laid along the screen's horizontal
+    if (const auto *hud = player.get<CombatHud>()) {
+        const bool show = combat && (combat->armed_blend > 0.01f || combat->health < s_weapon.max_health);
+        const float len = 1.5f, tall = 0.13f * s;
+        const glm::vec3 right(0.70710678f, -0.70710678f, 0.0f), near(0.70710678f, 0.70710678f, 0.0f);
+        const float head = (skinned_renderer.character_height() + 0.22f) * s;
+        auto bar = [&](int prop, float frac, float lift, float depth, float grow) {
+            frac = std::clamp(frac, 0.0f, 1.0f);
+            glm::vec3 origin = glm::vec3(t->x, t->y, head + lift) - right * (len * 0.5f + grow) - near * depth
+                             - glm::vec3(0.0f, 0.0f, grow * 2.0f);
+            glm::mat4 m(glm::vec4(right * (len * frac + 2.0f * grow), 0.0f), glm::vec4(near * 0.04f, 0.0f),
+                        glm::vec4(0.0f, 0.0f, tall + grow * 4.0f, 0.0f), glm::vec4(origin, 1.0f));
+            skinned_renderer.set_prop_pose(prop, m, root[3].z, show && (frac > 0.002f || grow > 0.0f));
+        };
+        float hp = combat ? combat->health / s_weapon.max_health : 1.0f;
+        float st = combat ? combat->stamina / s_weapon.max_stamina : 1.0f;
+        bar(hud->health_back, 1.0f, tall * 1.9f, 0.05f, 0.03f);
+        bar(hud->health, hp, tall * 1.9f, 0.0f, 0.0f);
+        bar(hud->stamina_back, 1.0f, 0.0f, 0.05f, 0.03f);
+        bar(hud->stamina, st, 0.0f, 0.0f, 0.0f);
+    }
+
     apply_foot_ik(ecs, skinned_renderer, *t, *anim, locals, visual_root, s);
 
     BonePalette palette = compute_bone_palette(skel, locals, root);
@@ -751,6 +1031,199 @@ static void bone_palette(flecs::world &ecs, SkinnedRenderer &skinned_renderer, f
     skinned_renderer.ground_position = player_pos;
 
     skinned_renderer.simulate_cloth(locals, visual_root, s, root[3].z, ecs.delta_time());
+}
+
+// Sweeps the blade through the world while an attack is in its release, and runs the
+// things it can hit: they rock when struck, go over when their health is gone, and get
+// back up a few seconds later.
+static void combat_hits(flecs::world &ecs, SkinnedRenderer &skinned_renderer, flecs::entity player) {
+    if (!player.is_alive()) return;
+    auto *t      = player.get_mut<Transform>();
+    auto *combat = player.get_mut<CombatState>();
+    if (!t || !combat) return;
+
+    const float dt     = ecs.delta_time();
+    const float squash = AnimationConfig::ISO_CHAR_HEIGHT_SCALE;
+    const float s      = AnimationConfig::CHARACTER_SCALE * skinned_renderer.debug_uniform_scale;
+    const float k      = skinned_renderer.character_height() > 0.1f ? skinned_renderer.character_height() / 1.78f : 1.0f;
+
+    BladeSegment cur = combat_blade_segment(combat_weapon_pose(*combat), s_weapon,
+                                            glm::vec3(t->x, t->y, t->z / squash), t->facing, s * k, s);
+    const bool active = combat_blade_active(*combat);
+    BladeSegment prev = combat->blade_valid ? BladeSegment{combat->prev_blade_base, combat->prev_blade_tip} : cur;
+    bool struck = false;
+
+    const auto *map_data = ecs.get<MapData>();
+    auto *pickup = player.get_mut<WeaponPickup>();
+    // the weapon is knocked out of the player's hands and lands a few steps away
+    auto disarm_player = [&](float away_x, float away_y) {
+        combat->armed = false;
+        combat->block_held = false;
+        if (!pickup) return;
+        float side = away_x * 0.4f - away_y, side_y = away_y * 0.4f + away_x;
+        float len = sqrtf(side * side + side_y * side_y);
+        if (len < 1e-4f) { side = 1.0f; side_y = 0.0f; len = 1.0f; }
+        pickup->on_ground = true;
+        pickup->x = t->x + side / len * 3.0f;
+        pickup->y = t->y + side_y / len * 3.0f;
+        pickup->yaw = t->facing + 1.3f;
+        pickup->z = map_data ? ground_height(*map_data, pickup->x, pickup->y) : t->z;
+    };
+
+    ecs.each([&](flecs::entity e, const Transform &tt, CombatTarget &ct) {
+        // the player cannot walk through it
+        if (ct.down_time <= 0.0f) {
+            float dx = t->x - tt.x, dy = t->y - tt.y;
+            float d = sqrtf(dx * dx + dy * dy), keep = ct.radius + 0.45f;
+            if (d < keep && d > 1e-4f) {
+                t->x = tt.x + dx / d * keep;
+                t->y = tt.y + dy / d * keep;
+            }
+        }
+        auto *foe = ct.spars ? e.get_mut<CombatState>() : nullptr;
+
+        if (active && ct.down_time <= 0.0f && ct.last_hit_serial != combat->attack_serial) {
+            float base = tt.z / squash;
+            HitCapsule capsule{glm::vec3(tt.x, tt.y, base + ct.radius),
+                               glm::vec3(tt.x, tt.y, base + std::max(ct.height - ct.radius, ct.radius)), ct.radius};
+            HitResult hit = combat_sweep_capsule(prev, cur, capsule, s_weapon.blade_radius * s);
+            if (hit.hit) {
+                float damage = s_weapon.attacks[(int)combat->attack].damage;
+                glm::vec2 push(hit.motion.x, hit.motion.y);
+                float push_len = glm::length(push);
+                push = push_len > 1e-4f ? push / push_len : glm::vec2(cosf(t->facing), sinf(t->facing));
+
+                ct.last_hit_serial = combat->attack_serial;
+                ct.health -= damage;
+                ct.last_damage = damage;
+                ct.hits++;
+                ct.flash = 1.0f;
+                ct.tilt_rate_x += push.x * damage * 0.075f;
+                ct.tilt_rate_y += push.y * damage * 0.075f;
+                if (ct.health <= 0.0f) {
+                    ct.health = 0.0f;
+                    ct.down_time = 3.5f;
+                    ct.fall_x = push.x; ct.fall_y = push.y;
+                }
+                combat_attack_landed(*combat);
+                if (SDL_getenv("DELVE_COMBAT_LOG"))
+                    SDL_Log("combat: player hit target, kind %d damage %.0f target health %.0f", (int)combat->kind, damage, ct.health);
+                if (foe) {                       // a hit knocks it out of its own swing
+                    combat_apply_hitstun(*foe, s_weapon);
+                    ct.attack_timer = std::max(ct.attack_timer, 0.9f);
+                }
+                struck = true;
+            }
+        }
+
+        // a damped spring holds it upright, or flat on the ground while it is down
+        float rest_x = 0.0f, rest_y = 0.0f;
+        if (ct.down_time > 0.0f) {
+            rest_x = ct.fall_x * 1.45f; rest_y = ct.fall_y * 1.45f;
+            ct.down_time -= dt;
+            if (ct.down_time <= 0.0f) { ct.down_time = 0.0f; ct.health = ct.max_health; ct.attack_timer = 1.5f; }
+        }
+        float step = std::min(dt, 1.0f / 30.0f);
+        ct.tilt_rate_x += ((rest_x - ct.tilt_x) * 80.0f - ct.tilt_rate_x * 6.0f) * step;
+        ct.tilt_rate_y += ((rest_y - ct.tilt_y) * 80.0f - ct.tilt_rate_y * 6.0f) * step;
+        ct.tilt_x += ct.tilt_rate_x * step;
+        ct.tilt_y += ct.tilt_rate_y * step;
+        ct.flash = std::max(0.0f, ct.flash - dt * 5.0f);
+
+        // The sparring target runs the same state machine as the player: it turns to face
+        // them at the weapon's turn rate, attacks on a timer when they are in reach, and
+        // its blade is swept against the player, who can block it.
+        if (foe) {
+            const bool up = ct.down_time <= 0.0f;
+            foe->armed = up;
+            float dx = t->x - tt.x, dy = t->y - tt.y;
+            float dist = sqrtf(dx * dx + dy * dy);
+            if (up && dist > 1e-3f) {
+                float max_step = combat_turn_rate(*foe, s_weapon) * 0.6f * dt;
+                ct.facing = wrap_angle(ct.facing + std::clamp(wrap_angle(atan2f(dy, dx) - ct.facing), -max_step, max_step));
+            }
+            if (up && foe->phase == CombatPhase::Idle && dist < 1.55f * s + ct.radius) {
+                ct.attack_timer -= dt;
+                if (ct.attack_timer <= 0.0f) {
+                    combat_request_attack(*foe, (AttackType)(ct.next_attack % kAttackTypeCount));
+                    ct.next_attack++;
+                    ct.attack_timer = 1.7f;
+                }
+            }
+            combat_tick(*foe, s_weapon, dt);
+
+            BladeSegment fcur = combat_blade_segment(combat_weapon_pose(*foe), s_weapon,
+                                                     glm::vec3(tt.x, tt.y, tt.z / squash), ct.facing, s, s);
+            if (combat_blade_active(*foe) && ct.struck_serial != foe->attack_serial) {
+                BladeSegment fprev = foe->blade_valid ? BladeSegment{foe->prev_blade_base, foe->prev_blade_tip} : fcur;
+                float pr = 0.30f * s, ph = 1.75f * s * k, pz = t->z / squash;
+                HitCapsule body{glm::vec3(t->x, t->y, pz + pr), glm::vec3(t->x, t->y, pz + ph - pr), pr};
+                if (combat_sweep_capsule(fprev, fcur, body, s_weapon.blade_radius * s).hit) {
+                    const AttackDef &def = s_weapon.attacks[(int)foe->attack];
+                    IncomingAttack in;
+                    in.type = foe->attack;
+                    in.damage = def.damage * 0.5f;            // it is a practice partner
+                    in.block_drain = def.block_drain;
+                    in.bearing = atan2f(tt.y - t->y, tt.x - t->x);
+                    DefenseResult res = combat_receive_attack(*combat, s_weapon, t->facing, in);
+                    ct.struck_serial = foe->attack_serial;
+                    if (SDL_getenv("DELVE_COMBAT_LOG"))
+                        SDL_Log("combat: incoming %d -> result %d  health %.0f stamina %.0f  kind %d phase %d",
+                                (int)in.type, (int)res, combat->health, combat->stamina, (int)combat->kind, (int)combat->phase);
+                    if (res == DefenseResult::Hit) combat_attack_landed(*foe);
+                    else                           combat_attack_blocked(*foe, s_weapon);
+                    combat_apply_hitstop(*foe, s_weapon.hitstop);
+                    if (res == DefenseResult::Blocked || res == DefenseResult::Countered) struck = true;
+                    if (res == DefenseResult::Disarmed) disarm_player(-dx, -dy);
+                    if (combat->health <= 0.0f) {             // bout lost: start over
+                        if (combat->armed) disarm_player(-dx, -dy);
+                        combat->health = s_weapon.max_health;
+                        combat->stamina = s_weapon.max_stamina;
+                    }
+                }
+            }
+            foe->prev_blade_base = fcur.base;
+            foe->prev_blade_tip  = fcur.tip;
+            foe->blade_valid     = combat_blade_active(*foe);
+            ct.yaw = ct.facing + glm::half_pi<float>();
+        }
+
+        glm::mat4 frame = glm::translate(glm::mat4(1.f), glm::vec3(tt.x, tt.y, 0.0f));
+        float lean = sqrtf(ct.tilt_x * ct.tilt_x + ct.tilt_y * ct.tilt_y);
+        if (lean > 1e-4f)
+            frame = glm::rotate(frame, std::min(lean, 1.5f), glm::vec3(-ct.tilt_y / lean, ct.tilt_x / lean, 0.0f));
+        frame = glm::rotate(frame, ct.yaw, glm::vec3(0.f, 0.f, 1.f));
+        skinned_renderer.set_prop_pose(ct.prop, glm::scale(frame, glm::vec3(s)), tt.z, true, ct.flash * 0.7f);
+
+        if (foe) {
+            // its weapon, and a wooden arm from the shoulder to the hilt (pose space -> the
+            // dummy's own frame: +X left, -Y forward, +Z up)
+            WeaponPose pose = combat_weapon_pose(*foe);
+            auto local = [&](const glm::vec3 &v) { return glm::vec3(v.x, -v.z, v.y); };
+            glm::vec3 grip = local(pose.grip) * s, dir = local(pose.dir), edge = local(pose.edge);
+            glm::vec3 flat = glm::normalize(glm::cross(edge, dir));
+            glm::mat4 sword(glm::vec4(edge * s, 0.0f), glm::vec4(dir * s, 0.0f), glm::vec4(flat * s, 0.0f),
+                            glm::vec4(grip, 1.0f));
+            skinned_renderer.set_prop_pose(ct.weapon_prop, frame * sword, tt.z, true, foe->impact * 0.5f);
+
+            glm::vec3 shoulder = local(glm::vec3(-0.30f, 1.31f, 0.04f)) * s;
+            glm::vec3 along = grip - shoulder;
+            float along_len = glm::length(along);
+            glm::vec3 ax = along_len > 1e-4f ? along / along_len : glm::vec3(0, -1, 0);
+            glm::vec3 sx = glm::cross(ax, glm::vec3(0, 0, 1));
+            sx = glm::length(sx) > 1e-3f ? glm::normalize(sx) : glm::vec3(1, 0, 0);
+            glm::vec3 sz = glm::cross(sx, ax);
+            const float thick = 0.07f * s;
+            glm::mat4 arm(glm::vec4(sx * thick, 0.0f), glm::vec4(along, 0.0f), glm::vec4(sz * thick, 0.0f),
+                          glm::vec4(shoulder, 1.0f));
+            skinned_renderer.set_prop_pose(ct.arm_prop, frame * arm, tt.z, true, ct.flash * 0.7f);
+        }
+    });
+
+    if (struck) combat_apply_hitstop(*combat, s_weapon.hitstop);
+    combat->prev_blade_base = cur.base;
+    combat->prev_blade_tip  = cur.tip;
+    combat->blade_valid     = active;
 }
 
 void register_hybrid_systems(flecs::world &ecs,
@@ -763,6 +1236,9 @@ void register_hybrid_systems(flecs::world &ecs,
 
     post("PlayerMovementSystem").run([&input, &ecs, player_entity](flecs::iter &) {
         player_movement(ecs, input, player_entity);
+    });
+    post("CombatHitSystem").run([&ecs, &skinned_renderer, player_entity](flecs::iter &) {
+        combat_hits(ecs, skinned_renderer, player_entity);
     });
     post("ActorGroundingSystem").run([&ecs](flecs::iter &) {
         actor_grounding(ecs);

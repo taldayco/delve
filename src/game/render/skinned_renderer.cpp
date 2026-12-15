@@ -318,11 +318,18 @@ void SkinnedRenderer::release_cloth_buffers() {
 void SkinnedRenderer::rebuild_cloth_buffers() {
   release_cloth_buffers();
   cloth_world_.clear();
-  if (cloth_.empty())
+  const size_t cloth_n = cloth_.vertices().size();
+  size_t total = cloth_n;
+  std::vector<uint32_t> indices(cloth_.indices().begin(), cloth_.indices().end());
+  for (Prop &prop : props_) {
+    prop.first = total;
+    for (uint32_t idx : prop.indices) indices.push_back((uint32_t)total + idx);
+    total += prop.rest.size();
+  }
+  if (total == 0 || indices.empty() || !device_)
     return;
 
-  const uint32_t bytes =
-      (uint32_t)(cloth_.vertices().size() * sizeof(SkinnedVertex));
+  const uint32_t bytes = (uint32_t)(total * sizeof(SkinnedVertex));
 
   SDL_GPUBufferCreateInfo bi = {};
   bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
@@ -335,8 +342,7 @@ void SkinnedRenderer::rebuild_cloth_buffers() {
   cloth_transfer_ = SDL_CreateGPUTransferBuffer(device_, &tbi);
 
   cloth_ibo_ = gpu_upload_buffer(
-      device_, cloth_.indices().data(),
-      (uint32_t)(cloth_.indices().size() * sizeof(uint32_t)),
+      device_, indices.data(), (uint32_t)(indices.size() * sizeof(uint32_t)),
       SDL_GPU_BUFFERUSAGE_INDEX);
 
   if (!cloth_vbo_ || !cloth_transfer_ || !cloth_ibo_) {
@@ -345,8 +351,61 @@ void SkinnedRenderer::rebuild_cloth_buffers() {
     release_cloth_buffers();
     return;
   }
-  cloth_index_count_  = (uint32_t)cloth_.indices().size();
+  cloth_index_count_  = (uint32_t)indices.size();
   cloth_vertex_bytes_ = bytes;
+
+  // Until the first simulation step, cloth collapses to a point and draws nothing.
+  cloth_world_.assign(total, SkinnedVertex{});
+  for (Prop &prop : props_) write_prop_vertices(prop);
+}
+
+int SkinnedRenderer::add_prop(const std::vector<SkinnedVertex> &verts,
+                              const std::vector<uint32_t> &indices) {
+  Prop prop;
+  prop.rest    = verts;
+  prop.indices = indices;
+  props_.push_back(std::move(prop));
+  if (initialized_)
+    rebuild_cloth_buffers();
+  return (int)props_.size() - 1;
+}
+
+void SkinnedRenderer::set_prop_pose(int id, const glm::mat4 &visual, float ground_z, bool visible,
+                                    float flash) {
+  if (id < 0 || id >= (int)props_.size())
+    return;
+  Prop &prop = props_[id];
+  prop.visual   = visual;
+  prop.ground_z = ground_z;
+  prop.visible  = visible;
+  prop.flash    = std::clamp(flash, 0.0f, 1.0f);
+  write_prop_vertices(prop);
+}
+
+void SkinnedRenderer::write_prop_vertices(Prop &prop) {
+  if (prop.rest.empty() || prop.first + prop.rest.size() > cloth_world_.size())
+    return;
+  const float squash = AnimationConfig::ISO_CHAR_HEIGHT_SCALE;
+  const glm::mat3 rot(prop.visual);
+  for (size_t i = 0; i < prop.rest.size(); ++i) {
+    SkinnedVertex v = prop.rest[i];
+    if (prop.visible) {
+      glm::vec3 p = glm::vec3(prop.visual * glm::vec4(v.position, 1.0f));
+      glm::vec3 n = rot * v.normal;
+      v.position = glm::vec3(p.x, p.y, prop.ground_z + squash * p.z);
+      float len = glm::length(n);
+      v.normal = len > 1e-8f ? n / len : glm::vec3(0.0f, 0.0f, 1.0f);
+      v.normal.z *= squash;
+      if (prop.flash > 0.0f) {
+        const float target[3] = {255.0f, 236.0f, 200.0f};
+        for (int k = 0; k < 3; ++k)
+          v.color[k] = (uint8_t)glm::mix((float)v.color[k], target[k], prop.flash);
+      }
+    } else {
+      v.position = glm::vec3(0.0f);
+    }
+    cloth_world_[prop.first + i] = v;
+  }
 }
 
 void SkinnedRenderer::simulate_cloth(const std::vector<BoneLocalTransform> &locals,
@@ -367,10 +426,14 @@ void SkinnedRenderer::simulate_cloth(const std::vector<BoneLocalTransform> &loca
   cloth_.step(dt, visual, params);
 
   const float squash = AnimationConfig::ISO_CHAR_HEIGHT_SCALE;
-  cloth_world_ = cloth_.vertices();
-  for (SkinnedVertex &v : cloth_world_) {
+  const std::vector<SkinnedVertex> &sim = cloth_.vertices();
+  if (cloth_world_.size() < sim.size())
+    return;
+  for (size_t i = 0; i < sim.size(); ++i) {
+    SkinnedVertex v = sim[i];
     v.position.z = ground_z + squash * v.position.z;
     v.normal.z *= squash;
+    cloth_world_[i] = v;
   }
 }
 

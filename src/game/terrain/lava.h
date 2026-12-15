@@ -8,6 +8,8 @@ struct MapData;
 struct LavaVertex {
   float x, y;
   float base_z;
+  float wall = -1.0f; // < 0: surface; 0: top edge of a side wall; > 0: foot of a side wall
+  float cell_x = 0.0f, cell_y = 0.0f; // centre of the hex cell this vertex belongs to
 };
 
 struct LavaMesh {
@@ -28,6 +30,7 @@ struct LavaBody {
   float time_offset = 0.f;
   LavaMesh mesh;
   std::unordered_set<int> pixel_set;
+  int pixel_count = 0;
 };
 
 struct FloodFillResult {

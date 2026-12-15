@@ -201,6 +201,8 @@ std::string core_name(const std::string &full) {
 struct SideJoints {
     int shoulder = -1, arm = -1, forearm = -1, hand = -1;
     int middle1 = -1, middle_tip = -1, thumb1 = -1, thumb_tip = -1;
+    int finger[5][4] = {{-1, -1, -1, -1}, {-1, -1, -1, -1}, {-1, -1, -1, -1},
+                        {-1, -1, -1, -1}, {-1, -1, -1, -1}}; // thumb..pinky, joints 1..4
     int upleg = -1, leg = -1, foot = -1, toe = -1, toe_end = -1;
 };
 
@@ -578,6 +580,10 @@ CharacterBuild build_character(const GltfSkeleton &base, const CharacterParams &
         sj.middle_tip = find_joint(base, pf + "HandMiddle4");
         sj.thumb1     = find_joint(base, pf + "HandThumb1");
         sj.thumb_tip  = find_joint(base, pf + "HandThumb4");
+        static const char *finger_names[5] = {"Thumb", "Index", "Middle", "Ring", "Pinky"};
+        for (int f = 0; f < 5; ++f)
+            for (int j = 0; j < 4; ++j)
+                sj.finger[f][j] = find_joint(base, pf + "Hand" + finger_names[f] + std::to_string(j + 1));
         sj.upleg      = find_joint(base, pf + "UpLeg");
         sj.leg        = find_joint(base, pf + "Leg");
         sj.foot       = find_joint(base, pf + "Foot");
@@ -773,7 +779,9 @@ CharacterBuild build_character(const GltfSkeleton &base, const CharacterParams &
 
         if (p.tunic_length > 0.03f) {
             const float tl     = std::min(p.tunic_length, 1.2f);
-            const float top    = belt_lo + 0.006f * u;
+            // The skirt starts under the belt at the body's own girth and only then flares,
+            // so it hangs from the waist as one garment with the rest of the tunic.
+            const float top    = (belt_lo + belt_hi) * 0.5f;
             const float bottom = yH - (0.10f + 0.32f * tl) * u * (0.4f + 0.6f * p.leg_length);
             const int   C = 9, Rw = 7;
             for (int panel = 0; panel < 2; ++panel) {
@@ -787,12 +795,18 @@ CharacterBuild build_character(const GltfSkeleton &base, const CharacterParams &
                         float cs = std::cos(ang), sn = std::sin(ang);
                         float ragged = (column_hash(c, 11 + panel) - 0.5f) * 0.09f * u * wear;
                         float y  = glm::mix(top, bottom + ragged, t);
-                        float ru = hip_r * (1.06f + 0.12f * t) + 0.014f * u * limb;
-                        float rv = (sn >= 0.0f ? 0.120f : 0.128f) * u * td * (1.03f + 0.15f * t);
-                        vec3 pt(ru * cs, y, zc + rv * sn);
-                        add_vertex(pm, pt, p.top_color * (1.0f - 0.18f * t), w1(rig.hips), 0.0f,
+                        float flare_u = hip_r * (1.06f + 0.12f * t) + 0.014f * u * limb;
+                        float flare_v = (sn >= 0.0f ? 0.120f : 0.128f) * u * td * (1.03f + 0.15f * t);
+                        TorsoKey body = sample_torso(keys, y);
+                        float body_u = body.ru * 1.02f;
+                        float body_v = (sn >= 0.0f ? body.rvf * (1.0f + body.bulge * sn * sn) : body.rvb) * 1.02f;
+                        float open = smooth01(0.0f, 0.45f, t);
+                        float ru = std::max(glm::mix(body_u, flare_u, open), body_u);
+                        float rv = std::max(glm::mix(body_v, flare_v, open), body_v);
+                        vec3 pt(ru * cs, y, spine_z(y) + 0.020f * u + rv * sn);
+                        add_vertex(pm, pt, p.top_color * (0.85f - 0.12f * t), spine_weights(y), 0.0f,
                                    MAT_CLOTH, wear * smooth01(0.45f, 1.0f, t), 0.7f);
-                        patch.pinned.push_back(r == 0 ? 1 : 0);
+                        patch.pinned.push_back(r <= 1 ? 1 : 0);
                     }
                 }
                 finish_patch(patch, pm);
@@ -898,7 +912,94 @@ CharacterBuild build_character(const GltfSkeleton &base, const CharacterParams &
             m.mat = MAT_SKIN;
         }
 
-        {
+        bool has_fingers = true;
+        for (int f = 0; f < 5; ++f)
+            for (int j = 0; j < 4; ++j)
+                if (sj.finger[f][j] < 0) has_fingers = false;
+
+        if (has_fingers) {
+            // A real hand: a palm to the knuckles, then three jointed segments per finger,
+            // each riding its own bone so the hand can close round a grip.
+            const vec3  wrist = pos[sj.hand];
+            const bool  gloved = p.glove_length > 0.03f;
+            const vec3  hand_color = gloved ? p.shoe_color : skin;
+            const float hand_mat = gloved ? MAT_LEATHER : MAT_SKIN;
+            const float wk = 0.75f + 0.25f * limb;
+
+            vec3  d  = pos[sj.finger[2][0]] - wrist;
+            float pl = std::max(glm::length(d), 1e-4f);
+            d /= pl;
+            vec3 across = pos[sj.finger[1][0]] - pos[sj.finger[4][0]];
+            float span = glm::length(across);
+            across = glm::normalize(across - d * glm::dot(across, d));
+            vec3 up = glm::cross(across, d);
+            if (up.y < 0.0f) up = -up;
+            const float fr = 0.082f * pl * wk;                // finger radius
+            const float hw = 0.5f * span + fr * 0.9f;         // palm half-width at the knuckles
+            const float shift = glm::dot((pos[sj.finger[1][0]] + pos[sj.finger[4][0]]) * 0.5f - wrist, across);
+
+            {
+                const float st[4] = {0.03f, 0.32f, 0.68f, 0.97f};
+                const float wd[4] = {0.60f, 0.90f, 1.00f, 0.97f};
+                const float th[4] = {0.165f, 0.170f, 0.140f, 0.105f};
+                std::vector<Ring> rings;
+                for (int r = 0; r < 4; ++r) {
+                    Ring ring;
+                    ring.c = wrist + d * (st[r] * pl) + across * (shift * st[r]);
+                    ring.u = across; ring.v = up;
+                    ring.ru = hw * wd[r]; ring.rv = th[r] * pl * wk;
+                    ring.color = hand_color; ring.mat = hand_mat; ring.w = w1(sj.hand);
+                    rings.push_back(ring);
+                }
+                add_loft(m, rings, 12, wrist - d * (0.05f * pl), wrist + d * (1.03f * pl) + across * shift);
+            }
+
+            const float thick[5] = {1.22f, 1.00f, 1.04f, 0.97f, 0.86f};
+            const float taper[3] = {1.00f, 0.90f, 0.80f};
+            for (int f = 0; f < 5; ++f) {
+                for (int j = 0; j < 3; ++j) {
+                    vec3  a = pos[sj.finger[f][j]], b = pos[sj.finger[f][j + 1]];
+                    vec3  e = b - a;
+                    float el = glm::length(e);
+                    if (el < 1e-5f) continue;
+                    e /= el;
+                    vec3 u_ = across - e * glm::dot(across, e);
+                    u_ = glm::length(u_) > 1e-4f ? glm::normalize(u_) : up;
+                    vec3 v_ = glm::cross(e, u_);
+                    const float r0 = fr * thick[f] * taper[j];
+                    const float ts[4] = {0.0f, 0.22f, 0.80f, 1.0f};
+                    const float rs[4] = {0.94f, 1.0f, 0.95f, j == 2 ? 0.74f : 0.88f};
+                    std::vector<Ring> rings;
+                    for (int r = 0; r < 4; ++r) {
+                        Ring ring;
+                        ring.c = a + e * (ts[r] * el);
+                        ring.u = u_; ring.v = v_;
+                        ring.ru = r0 * rs[r]; ring.rv = r0 * rs[r] * 0.92f;
+                        ring.color = hand_color; ring.mat = hand_mat; ring.w = w1(sj.finger[f][j]);
+                        rings.push_back(ring);
+                    }
+                    // rounded ends overlap the neighbouring segment, so a bent joint stays closed
+                    add_loft(m, rings, 6, a - e * (r0 * 0.75f), b + e * (r0 * (j == 2 ? 0.55f : 0.75f)));
+                }
+            }
+
+            // the ball of the thumb
+            {
+                vec3  t0 = pos[sj.finger[0][0]], t1 = pos[sj.finger[0][1]];
+                vec3  c  = glm::mix(wrist, t1, 0.55f);
+                vec3  ax = t1 - wrist;
+                float al = std::max(glm::length(ax), 1e-4f);
+                ax /= al;
+                vec3 tu = up - ax * glm::dot(up, ax);
+                tu = glm::length(tu) > 1e-4f ? glm::normalize(tu) : across;
+                vec3 tv = glm::cross(ax, tu);
+                (void)t0;
+                m.mat = hand_mat;
+                add_ellipsoid(m, c, ax * (al * 0.52f), tu * (0.125f * pl * wk), tv * (0.15f * pl * wk),
+                              hand_color, w1(sj.hand), 3, 8);
+                m.mat = MAT_SKIN;
+            }
+        } else {
             const vec3 wrist = pos[sj.hand];
             vec3 tip = sj.middle_tip >= 0 ? pos[sj.middle_tip]
                                           : wrist + glm::normalize(wrist - pos[sj.forearm]) * 0.2f * u;
@@ -1097,33 +1198,96 @@ CharacterBuild build_character(const GltfSkeleton &base, const CharacterParams &
                                        : (HairStyle)std::clamp(p.hair_style, 0, (int)HairStyle::Count - 1);
 
         if (p.hood) {
-            const int   stacks = 11;
-            const float y0 = -0.045f;
-            std::vector<Ring> rings;
-            for (int k = 0; k < stacks; ++k) {
-                float y = glm::mix(y0, 0.232f, (float)k / (float)(stacks - 1));
-                HeadKey hk = sample_skull(std::max(y, 0.05f));
-                Ring r;
-                r.c = hp(0.0f, y, hk.cz - 0.006f);
-                r.u = X; r.v = Z;
-                r.ru = hk.ru * hs;
-                r.rv = hk.rv * hs;
-                r.color = p.cloak_color * (0.80f + 0.25f * smooth01(0.0f, 0.2f, y));
-                r.mat = MAT_CLOTH; r.wrinkle = -0.6f;
-                r.w = y < 0.02f ? w2(rig.neck, rig.head, 0.5f) : hw;
-                r.mod = [y](float theta) {
-                    float sn      = std::sin(theta);
-                    float front   = smooth01(0.30f, 0.62f, sn);
-                    float above   = smooth01(0.170f, 0.196f, y);
-                    float covered = std::max(1.0f - front, above);
-                    float brim    = above * std::max(sn, 0.0f) * 0.16f;
-                    float drape   = (1.0f - smooth01(0.0f, 0.09f, y)) * 0.10f;
-                    return glm::mix(0.86f, 1.20f + brim + drape, covered);
-                };
-                rings.push_back(r);
+            // Loose cowl: a shell of revolution about the back-of-head axis, open at the
+            // face, draped over the shoulders. Simulated; held at the crown and mantle.
+            const int   C = 20, Rw = 13;
+            const float wear = std::clamp(p.wear, 0.0f, 1.2f);
+            const vec3  hc   = hp(0.0f, 0.125f, 0.008f);
+            const vec3  ell(0.086f * hs, 0.120f * hs, 0.104f * hs);
+            const float loose = 1.25f;
+            const float y_bot = yN - 0.020f * u;
+            const vec3  mantle_c(0.0f, y_bot, spine_z(yN) + 0.018f * u);
+            const float mx = 0.150f * u, mz = 0.118f * u;
+            const vec3  B  = glm::normalize(vec3(0.0f, 0.25f, -1.0f));
+            const vec3  U  = glm::normalize(Y - B * glm::dot(Y, B));
+            const float y_head = hc.y - 0.07f * hs, y_neck = yN + 0.02f * u;
+            auto col_hash = [](int j, int salt) {
+                uint32_t hsh = (uint32_t)(j + 1) * 2654435761u ^ (uint32_t)salt * 40503u;
+                hsh = (hsh ^ (hsh >> 15)) * 2246822519u;
+                return (float)((hsh >> 9) & 0x3FFu) / 1023.0f;
+            };
+
+            ClothPatch patch;
+            patch.cols = C; patch.rows = Rw; patch.wrap = true;
+            Mesh pm;
+            for (int r = 0; r < Rw; ++r) {
+                float rt = (float)r / (float)(Rw - 1);
+                for (int c = 0; c < C; ++c) {
+                    float az = 2.0f * PI * (float)c / (float)C;
+                    float ragged = r == 0 ? (col_hash(c, 23) - 0.5f) * 9.0f * wear : 0.0f;
+                    float theta = glm::radians(glm::mix(124.0f + ragged, 0.5f, std::pow(rt, 0.85f)));
+                    vec3 d = glm::normalize(B * std::cos(theta)
+                                            + (U * std::cos(az) + X * std::sin(az)) * std::sin(theta));
+                    float brim = smooth01(glm::radians(98.0f), glm::radians(124.0f), theta);
+                    float peak = 1.0f - smooth01(glm::radians(5.0f), glm::radians(45.0f), theta);
+
+                    vec3  pt;
+                    float sdown = 0.0f;
+                    if (d.y >= 0.0f) {
+                        float rad = 1.0f / std::sqrt(d.x * d.x / (ell.x * ell.x) + d.y * d.y / (ell.y * ell.y)
+                                                     + d.z * d.z / (ell.z * ell.z));
+                        pt = hc + d * rad * (loose + 0.20f * brim + 0.10f * peak);
+                    } else {
+                        sdown = std::asin(std::min(-d.y, 1.0f)) / (PI * 0.5f);
+                        vec3 hdir(d.x, 0.0f, d.z);
+                        float hl = glm::length(hdir);
+                        hdir = hl > 1e-5f ? hdir / hl : vec3(0.0f, 0.0f, -1.0f);
+                        float head_r = loose / std::sqrt(hdir.x * hdir.x / (ell.x * ell.x)
+                                                         + hdir.z * hdir.z / (ell.z * ell.z));
+                        float mant_r = 1.0f / std::sqrt(hdir.x * hdir.x / (mx * mx) + hdir.z * hdir.z / (mz * mz));
+                        float rho = head_r * glm::mix(1.0f, 0.86f, smooth01(0.0f, 0.42f, sdown))
+                                    * (1.0f + 0.14f * brim + 0.10f * peak);
+                        rho = glm::mix(rho, mant_r, smooth01(0.38f, 0.74f, sdown));
+                        rho *= 1.0f - smooth01(0.84f, 1.0f, sdown);
+                        vec3 centre = glm::mix(vec3(hc.x, 0.0f, hc.z), vec3(mantle_c.x, 0.0f, mantle_c.z),
+                                               smooth01(0.2f, 0.8f, sdown));
+                        pt = centre + hdir * rho;
+                        pt.y = glm::mix(hc.y, y_bot, sdown);
+                    }
+
+                    Weights w;
+                    if (pt.y >= y_head)      w = hw;
+                    else if (pt.y >= y_neck) w = w2(rig.neck, rig.head, (pt.y - y_neck) / (y_head - y_neck));
+                    else                     w = w1(rig.spine2);
+
+                    bool  pin    = sdown > 0.62f;
+                    float follow = 0.03f;
+                    follow = std::max(follow, 0.50f * smooth01(0.35f, 0.75f, d.y));
+                    follow = std::max(follow, 0.50f * smooth01(0.42f, 0.62f, sdown));
+                    follow = glm::mix(follow, 0.012f, brim);
+
+                    float shade = 0.82f + 0.22f * smooth01(-0.4f, 0.8f, d.y);
+                    float tear  = wear * 0.85f * (1.0f - smooth01(0.0f, 0.22f, rt));
+                    add_vertex(pm, pt, p.cloak_color * shade, w, 0.0f, MAT_CLOTH, tear,
+                               glm::mix(-0.5f, 0.9f, smooth01(0.0f, 0.5f, sdown)));
+                    patch.pinned.push_back(pin ? 1 : 0);
+                    patch.follow.push_back(pin ? 1.0f : follow);
+                }
             }
-            add_loft(m, rings, 18, hp(0.0f, y0 - 0.01f, 0.0f), hp(0.0f, kSkullTopY + 0.03f, -0.015f));
+            for (int r = 0; r + 1 < Rw; ++r) {
+                for (int c = 0; c < C; ++c) {
+                    uint32_t a0 = (uint32_t)(r * C + c), b0 = (uint32_t)(r * C + (c + 1) % C);
+                    uint32_t c0 = a0 + (uint32_t)C, d0 = b0 + (uint32_t)C;
+                    patch.indices.insert(patch.indices.end(), {a0, b0, d0, a0, d0, c0});
+                }
+            }
+            patch.vertices = std::move(pm.verts);
+            out.cloth.push_back(std::move(patch));
         }
+        out.colliders.push_back({rig.head, rig.head, hp(0.0f, 0.085f, 0.014f), hp(0.0f, 0.150f, 0.008f),
+                                 0.086f * hs, 0.088f * hs});
+        out.colliders.push_back({rig.neck, rig.head, vec3(0.0f, yN, spine_z(yN) + 0.015f * u),
+                                 hp(0.0f, 0.03f, 0.01f), 0.056f * u, 0.050f * u});
         switch (style) {
             case HairStyle::Short:   hair = {0.178f, 0.055f, 0.075f, true}; break;
             case HairStyle::Bob:     hair = {0.168f, 0.030f, 0.130f, true}; break;

@@ -55,6 +55,10 @@ public:
 
 private:
   void render_ui(flecs::world &ecs, bool game_window_open);
+  void update_player_controls(flecs::world &ecs);
+  SDL_Window *gpu_ctx_window = nullptr; // the game (map) window, for mouse aiming
+  bool debug_start_armed = false;
+  std::vector<flecs::entity> training_dummies;
   int save_status_timer = 0;
 
   std::shared_ptr<TerrainMesh> ready_mesh_pending;

@@ -176,6 +176,8 @@ add_executable(topogen
     src/game/character/character_builder.cpp
     src/game/character/cloth_sim.cpp
     src/game/character/character_cloth.cpp
+    src/game/character/weapon_builder.cpp
+    src/game/combat/combat.cpp
     src/game/terrain/instanced_terrain.cpp
 )
 
@@ -231,6 +233,7 @@ add_executable(delve_tests EXCLUDE_FROM_ALL
     src/test/tests/test_character_asset.cpp
     src/test/tests/test_character_builder.cpp
     src/test/tests/test_cloth.cpp
+    src/test/tests/test_combat.cpp
     src/test/tests/test_async_terrain.cpp
     src/test/tests/test_terrain_lighting.cpp
     src/game/render/skeletal_animation.cpp
@@ -238,6 +241,8 @@ add_executable(delve_tests EXCLUDE_FROM_ALL
     src/game/character/character_builder.cpp
     src/game/character/cloth_sim.cpp
     src/game/character/character_cloth.cpp
+    src/game/character/weapon_builder.cpp
+    src/game/combat/combat.cpp
     src/engine/camera/camera.cpp
     src/engine/core/task_system.cpp
     src/engine/core/gltf_loader.cpp
